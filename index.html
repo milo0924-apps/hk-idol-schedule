@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#6750A4" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="HK Idol 時間表" />
+  <meta property="og:title" content="HK 地下偶像活動時間表" />
+  <meta property="og:description" content="香港地下偶像活動時間表整理：即時同步 Google 試算表、月曆標記我想去／已買飛、推團追蹤、票價截飛提醒及一鍵報名。" />
+  <title>HK 地下偶像活動時間表</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Desktop Z Fold 6 Posture Preview Bar (visible on wide desktop screens) -->
+  <div id="previewBar" class="preview-bar">
+    <div class="preview-bar-left">
+      <span class="preview-badge">Z Fold 6 預覽模式</span>
+      <div class="segmented-group" id="viewportSwitcher">
+        <button data-mode="auto" class="seg-btn active">滿版自適應</button>
+        <button data-mode="fold-open" class="seg-btn">📖 展開內螢幕 (768px)</button>
+        <button data-mode="fold-cover" class="seg-btn">📲 摺疊外螢幕 (360px)</button>
+      </div>
+    </div>
+    <div class="preview-bar-right">
+      <span id="syncStatusText" class="sync-status">同步中...</span>
+    </div>
+  </div>
+
+  <!-- Main App Shell (adapts seamlessly to viewport or simulated Z Fold 6 frame) -->
+  <div id="deviceWrapper" class="device-wrapper mode-auto">
+    <div id="appShell" class="app-shell">
+      <!-- Top App Bar -->
+      <header class="top-bar">
+        <div class="top-bar-left">
+          <div class="brand">
+            <span class="brand-icon" aria-hidden="true">✦</span>
+            <span class="brand-title">HK 地下偶像時間表</span>
+          </div>
+          <select id="monthSelect" class="month-select" aria-label="選擇月份"></select>
+        </div>
+        <div class="top-bar-actions">
+          <button id="refreshBtn" class="icon-btn" title="重新同步 Google 試算表" aria-label="重新同步">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </button>
+          <button id="settingsBtn" class="icon-btn" title="外觀設定及原表連結" aria-label="設定">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Body: Navigation Rail (expanded) + Split Panes -->
+      <div class="main-layout">
+        <nav id="navRail" class="nav-rail" aria-label="主選單">
+          <button class="nav-item active" data-nav="schedule">
+            <span class="nav-icon">☰</span>
+            <span class="nav-label">時間表</span>
+          </button>
+          <button class="nav-item" data-nav="calendar">
+            <span class="nav-icon">📅</span>
+            <span class="nav-label">月曆</span>
+          </button>
+          <button class="nav-item" data-nav="oshi">
+            <span class="nav-icon">★</span>
+            <span class="nav-label">推團</span>
+            <span class="nav-badge hidden" id="oshiBadgeRail">0</span>
+          </button>
+          <button class="nav-item" data-nav="saved">
+            <span class="nav-icon">♥</span>
+            <span class="nav-label">行程</span>
+            <span class="nav-badge hidden" id="savedBadgeRail">0</span>
+          </button>
+        </nav>
+
+        <div class="panes-container">
+          <!-- Left Master Pane -->
+          <section id="masterPane" class="master-pane"></section>
+
+          <!-- Right Detail Pane (always visible on unfolded Z Fold 6, slide-over on cover screen) -->
+          <section id="detailPane" class="detail-pane"></section>
+        </div>
+      </div>
+
+      <!-- Bottom Navigation Bar (Compact / Cover Screen) -->
+      <nav id="bottomNav" class="bottom-nav" aria-label="底部選單">
+        <button class="nav-item active" data-nav="schedule">
+          <span class="nav-icon">☰</span>
+          <span class="nav-label">時間表</span>
+        </button>
+        <button class="nav-item" data-nav="calendar">
+          <span class="nav-icon">📅</span>
+          <span class="nav-label">月曆</span>
+        </button>
+        <button class="nav-item" data-nav="oshi">
+          <span class="nav-icon">★</span>
+          <span class="nav-label">推團</span>
+          <span class="nav-badge hidden" id="oshiBadgeBottom">0</span>
+        </button>
+        <button class="nav-item" data-nav="saved">
+          <span class="nav-icon">♥</span>
+          <span class="nav-label">行程</span>
+          <span class="nav-badge hidden" id="savedBadgeBottom">0</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Settings & Resources Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>外觀設定及原表資源</h3>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-section">
+          <div class="setting-label">外觀主題（預設跟隨系統 Material You）</div>
+          <div class="segmented-group" id="themeSwitcher">
+            <button data-theme="system" class="seg-btn active">跟隨系統</button>
+            <button data-theme="light" class="seg-btn">淺色</button>
+            <button data-theme="dark" class="seg-btn">深色</button>
+          </div>
+        </div>
+        <div class="setting-section">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label" style="margin-bottom:2px">大螢幕雙欄分屏</div>
+              <div class="setting-desc">開啟時點擊活動會喺右半邊顯示詳情；關閉時改為全屏顯示詳情</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="splitScreenToggle" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+        <div class="setting-section">
+          <div class="setting-label">社群原表及實用連結</div>
+          <div id="resourceLinks" class="resource-links"></div>
+        </div>
+        <p class="disclaimer">
+          ※ 本 App 即時同步香港社群維護之 Google 試算表，並自動整理票價、截飛時間與連結。一切演出時間、陣容與入場安排以官方營運公佈為準。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="data_snapshot.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

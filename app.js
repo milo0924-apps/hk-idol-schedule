@@ -1,0 +1,1118 @@
+(() => {
+  "use strict";
+
+  const STORAGE_KEYS = {
+    oshi: "hk_idol_oshi_v1",
+    saved: "hk_idol_saved_v1",
+    theme: "hk_idol_theme_v1",
+    hidePast: "hk_idol_hide_past_v1",
+    splitScreen: "hk_idol_split_screen_v1",
+  };
+
+  const state = {
+    tabs: [],
+    activeTab: null,
+    eventsByGid: {},
+    resources: {
+      spreadsheetUrl:
+        "https://docs.google.com/spreadsheets/d/124KHNGD3_NdBXI7FN3goQmqD3f7hMtzCtISWgrjePJY/edit?gid=2049754819#gid=2049754819",
+      pastArchiveUrl: null,
+      wikiUrl: null,
+    },
+    navTab: "schedule", // schedule | calendar | oshi | saved
+    searchQuery: "",
+    selectedType: null,
+    onlyOshi: false,
+    onlyUrgent: false,
+    hidePast: localStorage.getItem(STORAGE_KEYS.hidePast) === "1",
+    savedFilter: "all", // all | want | ticketed
+    oshiList: loadJson(STORAGE_KEYS.oshi, []),
+    savedMap: loadJson(STORAGE_KEYS.saved, {}), // eventId -> 'want' | 'ticketed'
+    theme: localStorage.getItem(STORAGE_KEYS.theme) || "system",
+    splitScreen: localStorage.getItem(STORAGE_KEYS.splitScreen) !== "0",
+    selectedEventId: null,
+    selectedCalDate: null,
+    viewportMode: "auto", // auto | fold-open | fold-cover
+    showOshiSidePane: false,
+    oshiSideFilter: null, // null = all tracked oshis, or specific performer keyword
+    isLiveServer: false,
+    lastSyncText: "載入中...",
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch {}
+  }
+
+  function esc(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function todayIso() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function computeCutoffStatus(cutoffIso) {
+    if (!cutoffIso) return null;
+    const now = new Date();
+    const dt = new Date(cutoffIso);
+    if (isNaN(dt.getTime())) return null;
+    if (dt < now) return "EXPIRED";
+    const diffHours = (dt - now) / (1000 * 60 * 60);
+    if (cutoffIso.slice(0, 10) === todayIso()) return "TODAY";
+    if (diffHours <= 72) return "SOON";
+    return "OPEN";
+  }
+
+  function getUrgentCutoff(ev) {
+    const tiers = ev.priceSummary?.tiers || [];
+    const active = tiers
+      .map((t) => ({ ...t, status: computeCutoffStatus(t.cutoffIso) }))
+      .filter((t) => t.status === "TODAY" || t.status === "SOON")
+      .sort((a, b) => (a.cutoffIso || "").localeCompare(b.cutoffIso || ""));
+    return active[0] || null;
+  }
+
+  function savedPriority(ev) {
+    const st = state.savedMap[ev.id];
+    if (st === "ticketed") return 0;
+    if (st === "want") return 1;
+    return 2;
+  }
+
+  function sortDayEventsPinnedFirst(list) {
+    return list
+      .map((ev, idx) => ({ ev, idx, prio: savedPriority(ev) }))
+      .sort((a, b) => a.prio - b.prio || a.idx - b.idx)
+      .map((x) => x.ev);
+  }
+
+  function matchedOshis(ev) {
+    if (!state.oshiList.length) return [];
+    const hay = `${ev.performersRaw}\n${ev.title}\n${ev.organizer}`.toLowerCase();
+    return state.oshiList.filter((o) => {
+      const q = o.trim().toLowerCase();
+      return q && hay.includes(q);
+    });
+  }
+
+  function currentEvents() {
+    return state.activeTab ? state.eventsByGid[state.activeTab.gid] || [] : [];
+  }
+
+  function allLoadedEvents() {
+    const map = new Map();
+    Object.values(state.eventsByGid).forEach((arr) => {
+      arr.forEach((ev) => map.set(ev.id, ev));
+    });
+    return Array.from(map.values());
+  }
+
+  function getSelectedEvent() {
+    if (!state.selectedEventId) return null;
+    return (
+      currentEvents().find((e) => e.id === state.selectedEventId) ||
+      allLoadedEvents().find((e) => e.id === state.selectedEventId) ||
+      null
+    );
+  }
+
+  function typePillClass(type) {
+    const t = (type || "").toLowerCase();
+    if (t.includes("one man") || t.includes("演唱會")) return "pill-type-oneman";
+    if (t.includes("生誕")) return "pill-type-bday";
+    if (t.includes("卒業") || t.includes("解散") || t.includes("last")) return "pill-type-grad";
+    if (t.includes("遠征")) return "pill-type-overseas";
+    return "pill-type";
+  }
+
+  // Theme & Viewport Management
+  function applyTheme() {
+    const root = document.documentElement;
+    if (state.theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", state.theme);
+    document.querySelectorAll("#themeSwitcher .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.theme === state.theme);
+    });
+  }
+
+  function updateAdaptiveLayout() {
+    const wrapper = $("deviceWrapper");
+    const shell = $("appShell");
+    wrapper.className = `device-wrapper mode-${state.viewportMode}`;
+    const isCompact =
+      state.viewportMode === "fold-cover" ||
+      (state.viewportMode === "auto" && window.innerWidth < 680);
+    const useSplit = !isCompact && state.splitScreen;
+    const hasOpenDetail =
+      state.navTab === "oshi"
+        ? Boolean(state.selectedEventId) || state.showOshiSidePane
+        : Boolean(state.selectedEventId);
+
+    shell.classList.toggle("compact", isCompact);
+    shell.classList.toggle("overlay-detail", !useSplit);
+    shell.classList.toggle("detail-closed", useSplit && !hasOpenDetail);
+    shell.classList.toggle("show-detail", !useSplit && hasOpenDetail);
+
+    const splitToggle = $("splitScreenToggle");
+    if (splitToggle) splitToggle.checked = state.splitScreen;
+  }
+
+  function closeDetail() {
+    state.selectedEventId = null;
+    state.showOshiSidePane = false;
+    state.oshiSideFilter = null;
+    renderAll();
+    updateAdaptiveLayout();
+  }
+
+  function backFromDetail() {
+    if (state.navTab === "oshi" && state.selectedEventId && state.showOshiSidePane) {
+      // Return from event detail straight back to the Oshi events list!
+      state.selectedEventId = null;
+      renderAll();
+      updateAdaptiveLayout();
+    } else {
+      closeDetail();
+    }
+  }
+
+  // Data Fetching (Live Proxy API with automatic offline snapshot fallback)
+  async function loadInitial() {
+    applyTheme();
+    updateAdaptiveLayout();
+
+    let loadedLive = false;
+    try {
+      const res = await fetch("/api/tabs", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.tabs && data.tabs.length) {
+          state.tabs = data.tabs;
+          state.isLiveServer = true;
+          loadedLive = true;
+        }
+      }
+    } catch {}
+
+    if (!loadedLive && window.__HK_IDOL_SNAPSHOT__) {
+      const snap = window.__HK_IDOL_SNAPSHOT__;
+      state.tabs = snap.tabs || [];
+      Object.entries(snap.sheets || {}).forEach(([gid, payload]) => {
+        state.eventsByGid[gid] = payload.events || [];
+        if (payload.resources) state.resources = { ...state.resources, ...payload.resources };
+      });
+      state.lastSyncText = "離線快照資料（啟動 server.py 可即時同步）";
+    }
+
+    renderMonthSelect();
+
+    // Pick current month (or 2026年12月)
+    const now = new Date();
+    const defTab =
+      state.tabs.find((t) => t.year === now.getFullYear() && t.month === now.getMonth() + 1) ||
+      state.tabs.find((t) => t.gid === "2049754819") ||
+      state.tabs[0];
+
+    if (defTab) {
+      await selectMonth(defTab.gid, false);
+    } else {
+      renderAll();
+    }
+  }
+
+  async function selectMonth(gid, forceRefresh = false) {
+    const tab = state.tabs.find((t) => t.gid === gid);
+    if (!tab) return;
+    state.activeTab = tab;
+    state.selectedType = null;
+    state.selectedCalDate = null;
+    $("monthSelect").value = gid;
+
+    const refreshBtn = $("refreshBtn");
+    if (forceRefresh || !state.eventsByGid[gid]) {
+      refreshBtn.classList.add("spinning");
+      try {
+        const url = `/api/sheet?gid=${encodeURIComponent(gid)}&name=${encodeURIComponent(tab.name)}${forceRefresh ? "&refresh=1" : ""}`;
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          state.eventsByGid[gid] = data.events || [];
+          if (data.resources) {
+            state.resources = {
+              spreadsheetUrl: data.resources.spreadsheetUrl || state.resources.spreadsheetUrl,
+              pastArchiveUrl: data.resources.pastArchiveUrl || state.resources.pastArchiveUrl,
+              wikiUrl: data.resources.wikiUrl || state.resources.wikiUrl,
+            };
+          }
+          const tStr = new Date().toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit" });
+          state.lastSyncText = `已即時同步 Google 試算表 (${tStr})`;
+          state.isLiveServer = true;
+        }
+      } catch {
+        if (!state.eventsByGid[gid] && window.__HK_IDOL_SNAPSHOT__?.sheets?.[gid]) {
+          state.eventsByGid[gid] = window.__HK_IDOL_SNAPSHOT__.sheets[gid].events || [];
+        }
+      } finally {
+        refreshBtn.classList.remove("spinning");
+      }
+    }
+
+    const evs = currentEvents();
+    const tIso = todayIso();
+    // Do NOT auto-open detail pane by default; only show when user clicks an event
+    state.selectedEventId = null;
+
+    if (tab.year === new Date().getFullYear() && tab.month === new Date().getMonth() + 1) {
+      state.selectedCalDate = tIso;
+    } else {
+      state.selectedCalDate = evs.find((e) => e.dateIso)?.dateIso || `${tab.year}-${String(tab.month).padStart(2, "0")}-01`;
+    }
+
+    renderAll();
+    updateAdaptiveLayout();
+  }
+
+  function renderMonthSelect() {
+    const sel = $("monthSelect");
+    sel.innerHTML = [...state.tabs]
+      .reverse()
+      .map((t) => `<option value="${esc(t.gid)}">${esc(t.name)}</option>`)
+      .join("");
+    if (state.activeTab) sel.value = state.activeTab.gid;
+  }
+
+  function updateBadges() {
+    const oCount = state.oshiList.length;
+    const sCount = Object.keys(state.savedMap).length;
+    ["oshiBadgeRail", "oshiBadgeBottom"].forEach((id) => {
+      const el = $(id);
+      el.textContent = oCount;
+      el.classList.toggle("hidden", oCount === 0);
+    });
+    ["savedBadgeRail", "savedBadgeBottom"].forEach((id) => {
+      const el = $(id);
+      el.textContent = sCount;
+      el.classList.toggle("hidden", sCount === 0);
+    });
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.nav === state.navTab);
+    });
+    $("syncStatusText").textContent = state.lastSyncText;
+  }
+
+  function renderEventCardHtml(ev, showDatePill = false) {
+    const tIso = todayIso();
+    const isPast = ev.dateIso && ev.dateIso < tIso;
+    const isFutureStrike = ev.isStrikethrough && (!ev.dateIso || ev.dateIso >= tIso);
+    const oshis = matchedOshis(ev);
+    const saved = state.savedMap[ev.id] || null;
+    const selected = state.selectedEventId === ev.id;
+    const urgent = !isPast ? getUrgentCutoff(ev) : null;
+
+    const timeSummary =
+      ev.openTime && ev.startTime
+        ? `${ev.openTime} / ${ev.startTime}`
+        : ev.startTime || (ev.openTime ? `OPEN ${ev.openTime}` : (ev.timeRaw.split("\n")[0] || "時間待定").slice(0, 18));
+
+    const saveIcon = saved === "ticketed" ? "🎫" : saved === "want" ? "♥" : "♡";
+    const saveCls = saved === "ticketed" ? "ticketed" : saved === "want" ? "want" : "";
+
+    const minPrice = ev.priceSummary?.minPriceText;
+    const drink = ev.priceSummary?.drinkNote ? ` (${ev.priceSummary.drinkNote})` : "";
+
+    return `
+      <article class="event-card ${selected ? "selected" : ""} ${oshis.length ? "oshi-match" : ""} ${isPast ? "past" : ""}" data-event-id="${esc(ev.id)}">
+        <div class="card-top">
+          <div class="card-meta-left">
+            ${showDatePill && ev.dateIso ? `<span class="pill pill-type-bday">${esc(ev.dateIso.slice(5).replace("-", "/"))}</span>` : ""}
+            <span class="time-text">🕒 ${esc(timeSummary)}</span>
+            <span class="pill ${typePillClass(ev.eventType)}">${esc(ev.eventType)}</span>
+            ${isFutureStrike ? `<span class="pill pill-urgent">劃線/異動</span>` : ""}
+          </div>
+          <button class="save-btn ${saveCls}" data-cycle-save="${esc(ev.id)}" title="切換收藏（我想去 / 已買飛）">${saveIcon}</button>
+        </div>
+        <div class="card-title ${isFutureStrike ? "struck" : ""}">${esc(ev.title.replace(/\n/g, " · "))}</div>
+        ${ev.performersRaw ? `<div class="card-performers">${esc(ev.performersRaw.replace(/\n/g, " / "))}</div>` : ""}
+        <div class="badges-row">
+          ${oshis.length ? `<span class="pill pill-oshi">★ ${esc(oshis.slice(0, 2).join("、"))}${oshis.length > 2 ? ` +${oshis.length - 2}` : ""}</span>` : ""}
+          ${saved === "ticketed" ? `<span class="pill pill-ticketed">📌 已買飛</span>` : saved === "want" ? `<span class="pill pill-want">📌 我想去</span>` : ""}
+          ${minPrice ? `<span class="pill pill-price">${esc(minPrice + drink)}</span>` : ""}
+          ${
+            urgent
+              ? `<span class="pill ${urgent.status === "TODAY" ? "pill-urgent" : "pill-soon"}">${urgent.status === "TODAY" ? "🔥 今日截止" : "⏰ " + esc(urgent.cutoffDisplay || "即將截止")}</span>`
+              : ""
+          }
+        </div>
+      </article>
+    `;
+  }
+
+  function getFilteredScheduleEvents() {
+    const evs = currentEvents();
+    const tIso = todayIso();
+    const q = state.searchQuery.trim().toLowerCase();
+    return evs.filter((ev) => {
+      if (state.hidePast && ev.dateIso && ev.dateIso < tIso) return false;
+      if (state.selectedType && ev.eventType !== state.selectedType) return false;
+      if (state.onlyOshi && matchedOshis(ev).length === 0) return false;
+      if (state.onlyUrgent && !getUrgentCutoff(ev)) return false;
+      if (q) {
+        const hay = `${ev.title}\n${ev.performersRaw}\n${ev.organizer}\n${ev.eventType}\n${ev.notes}\n${ev.dateRaw}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderSchedulePane() {
+    const evs = currentEvents();
+    const types = [...new Set(evs.map((e) => e.eventType).filter(Boolean))].sort();
+    const filtered = getFilteredScheduleEvents();
+    const tIso = todayIso();
+
+    const groups = new Map();
+    filtered.forEach((ev) => {
+      const key = ev.dateRaw || "日期待定";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(ev);
+    });
+
+    const hasFilter = state.searchQuery || state.selectedType || state.onlyOshi || state.onlyUrgent;
+
+    let listHtml = "";
+    if (!filtered.length) {
+      listHtml = `<div class="empty-state">沒有符合篩選條件的活動</div>`;
+    } else {
+      groups.forEach((dayEvents, dateHdr) => {
+        const sortedDay = sortDayEventsPinnedFirst(dayEvents);
+        const isToday = sortedDay[0]?.dateIso === tIso;
+        listHtml += `
+          <div class="date-header ${isToday ? "today" : ""}">
+            <span>${esc(dateHdr)} ${isToday ? '<span class="pill pill-today">今天</span>' : ""}</span>
+            <span>${sortedDay.length} 場</span>
+          </div>
+          ${sortedDay.map((ev) => renderEventCardHtml(ev, false)).join("")}
+        `;
+      });
+    }
+
+    $("masterPane").innerHTML = `
+      <div class="filter-area">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input id="searchInput" class="search-input" type="text" placeholder="搜尋活動、演出團體、主辦、備註..." value="${esc(state.searchQuery)}" />
+          ${state.searchQuery ? `<button id="clearSearchBtn" class="search-clear" title="清除">✕</button>` : ""}
+        </div>
+        <div class="chips-row">
+          <button class="chip ${state.onlyOshi ? "active" : ""}" data-toggle="onlyOshi">★ 僅看推團</button>
+          <button class="chip ${state.onlyUrgent ? "active" : ""}" data-toggle="onlyUrgent">⏰ 72小時內截飛</button>
+          <button class="chip ${state.hidePast ? "active" : ""}" data-toggle="hidePast">隱藏已結束</button>
+          ${types.map((t) => `<button class="chip ${state.selectedType === t ? "active" : ""}" data-type="${esc(t)}">${esc(t)}</button>`).join("")}
+        </div>
+        <div class="count-bar">
+          <span>顯示 ${filtered.length} / ${evs.length} 場活動</span>
+          ${hasFilter ? `<button id="resetFiltersBtn" class="reset-link">重設篩選</button>` : ""}
+        </div>
+      </div>
+      <div class="list-scroll">${listHtml}</div>
+    `;
+
+    // Bind filter events
+    const inp = $("searchInput");
+    inp.addEventListener("input", (e) => {
+      state.searchQuery = e.target.value;
+      renderScheduleListOnly();
+    });
+    const clr = $("clearSearchBtn");
+    if (clr) {
+      clr.addEventListener("click", () => {
+        state.searchQuery = "";
+        renderSchedulePane();
+      });
+    }
+    const rst = $("resetFiltersBtn");
+    if (rst) {
+      rst.addEventListener("click", () => {
+        state.searchQuery = "";
+        state.selectedType = null;
+        state.onlyOshi = false;
+        state.onlyUrgent = false;
+        renderSchedulePane();
+      });
+    }
+    $("masterPane").querySelectorAll("[data-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.toggle;
+        state[key] = !state[key];
+        if (key === "hidePast") localStorage.setItem(STORAGE_KEYS.hidePast, state.hidePast ? "1" : "0");
+        renderSchedulePane();
+      });
+    });
+    $("masterPane").querySelectorAll("[data-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.dataset.type;
+        state.selectedType = state.selectedType === t ? null : t;
+        renderSchedulePane();
+      });
+    });
+
+    bindCardInteractions($("masterPane"));
+  }
+
+  function renderScheduleListOnly() {
+    const filtered = getFilteredScheduleEvents();
+    const evs = currentEvents();
+    const tIso = todayIso();
+    const groups = new Map();
+    filtered.forEach((ev) => {
+      const key = ev.dateRaw || "日期待定";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(ev);
+    });
+    let listHtml = "";
+    if (!filtered.length) {
+      listHtml = `<div class="empty-state">沒有符合篩選條件的活動</div>`;
+    } else {
+      groups.forEach((dayEvents, dateHdr) => {
+        const sortedDay = sortDayEventsPinnedFirst(dayEvents);
+        const isToday = sortedDay[0]?.dateIso === tIso;
+        listHtml += `
+          <div class="date-header ${isToday ? "today" : ""}">
+            <span>${esc(dateHdr)} ${isToday ? '<span class="pill pill-today">今天</span>' : ""}</span>
+            <span>${sortedDay.length} 場</span>
+          </div>
+          ${sortedDay.map((ev) => renderEventCardHtml(ev, false)).join("")}
+        `;
+      });
+    }
+    const scroll = $("masterPane").querySelector(".list-scroll");
+    if (scroll) {
+      scroll.innerHTML = listHtml;
+      bindCardInteractions(scroll);
+    }
+    const countSpan = $("masterPane").querySelector(".count-bar span");
+    if (countSpan) countSpan.textContent = `顯示 ${filtered.length} / ${evs.length} 場活動`;
+  }
+
+  function renderCalendarPane() {
+    const tab = state.activeTab;
+    const evs = currentEvents();
+    if (!tab) return;
+
+    const firstDay = new Date(tab.year, tab.month - 1, 1);
+    const startOffset = firstDay.getDay();
+    const daysInMonth = new Date(tab.year, tab.month, 0).getDate();
+    const tIso = todayIso();
+
+    const byDate = {};
+    evs.forEach((ev) => {
+      if (ev.dateIso) {
+        if (!byDate[ev.dateIso]) byDate[ev.dateIso] = [];
+        byDate[ev.dateIso].push(ev);
+      }
+    });
+
+    let cells = "";
+    for (let i = 0; i < startOffset; i++) {
+      cells += `<div class="cal-cell empty"></div>`;
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${tab.year}-${String(tab.month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const dayEvs = byDate[iso] || [];
+      const hasOshi = dayEvs.some((e) => matchedOshis(e).length > 0);
+      const hasTicketed = dayEvs.some((e) => state.savedMap[e.id] === "ticketed");
+      const hasWant = dayEvs.some((e) => state.savedMap[e.id] === "want");
+      const isSelected = state.selectedCalDate === iso;
+      const isToday = tIso === iso;
+      cells += `
+        <button class="cal-cell ${dayEvs.length ? "" : "no-events"} ${hasTicketed ? "has-ticketed" : hasWant ? "has-want" : ""} ${isToday ? "today" : ""} ${isSelected ? "selected" : ""}" data-cal-date="${iso}">
+          <span class="cal-day-num">${d}</span>
+          ${
+            dayEvs.length
+              ? `<span class="cal-dots">
+                   ${hasTicketed ? `<span class="dot dot-ticketed" title="已買飛"></span>` : ""}
+                   ${hasWant ? `<span class="dot dot-want" title="我想去"></span>` : ""}
+                   ${hasOshi ? `<span class="dot dot-oshi" title="有推團"></span>` : ""}
+                   <span>${dayEvs.length}</span>
+                 </span>`
+              : ""
+          }
+        </button>
+      `;
+    }
+
+    const selDayEvs = sortDayEventsPinnedFirst(byDate[state.selectedCalDate] || []);
+    const selLabel = state.selectedCalDate ? `${Number(state.selectedCalDate.slice(5, 7))}月${Number(state.selectedCalDate.slice(8, 10))}日 活動 (${selDayEvs.length})` : "選擇日期";
+
+    $("masterPane").innerHTML = `
+      <div class="list-scroll">
+        <div class="calendar-card">
+          <div class="cal-weekdays">
+            <div class="cal-weekday">日</div><div class="cal-weekday">一</div><div class="cal-weekday">二</div>
+            <div class="cal-weekday">三</div><div class="cal-weekday">四</div><div class="cal-weekday">五</div><div class="cal-weekday">六</div>
+          </div>
+          <div class="cal-grid">${cells}</div>
+          <div class="cal-legend">
+            <span><span class="dot dot-ticketed" style="display:inline-block;margin-right:4px"></span>已買飛</span>
+            <span><span class="dot dot-want" style="display:inline-block;margin-right:4px"></span>我想去</span>
+            <span><span class="dot dot-oshi" style="display:inline-block;margin-right:4px"></span>有推團</span>
+            <span>數字＝場數</span>
+          </div>
+        </div>
+        <div class="section-heading"><span>${esc(selLabel)}</span><span style="font-size:11.5px;font-weight:500;color:var(--on-surface-var)">已買飛／我想去自動置頂</span></div>
+        ${selDayEvs.length ? selDayEvs.map((e) => renderEventCardHtml(e, false)).join("") : `<div class="empty-state">呢一日暫時未有記錄活動</div>`}
+      </div>
+    `;
+
+    $("masterPane").querySelectorAll("[data-cal-date]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedCalDate = btn.dataset.calDate;
+        renderCalendarPane();
+        renderDetailPane();
+      });
+    });
+    bindCardInteractions($("masterPane"));
+  }
+
+  function renderOshiPane() {
+    const evs = currentEvents();
+    const counts = new Map();
+    evs.forEach((ev) => {
+      (ev.performers || []).forEach((p) => counts.set(p, (counts.get(p) || 0) + 1));
+    });
+    const sortedPerformers = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const allOshiMatches = state.oshiList.length ? evs.filter((e) => matchedOshis(e).length > 0) : [];
+
+    $("masterPane").innerHTML = `
+      <div class="list-scroll">
+        <div class="detail-card hero" style="margin-bottom:12px">
+          <div class="section-heading" style="margin-bottom:4px">新增我的推團／成員關鍵字</div>
+          <div style="font-size:12px;color:var(--on-surface-var)">輸入簡稱即可自動高亮並篩選相關演出（例：白日夢、NOVA、Paranoia、常闇）</div>
+          <div class="oshi-add-row">
+            <input id="oshiInput" class="search-input" style="padding-left:12px" type="text" placeholder="輸入團體或偶像名稱" />
+            <button id="addOshiBtn" class="btn btn-primary" style="white-space:nowrap">＋ 加入</button>
+          </div>
+        </div>
+
+        <div class="section-heading">
+          <span>追蹤緊既推團 (${state.oshiList.length})</span>
+          ${
+            state.oshiList.length
+              ? `<button id="toggleOshiEventsBtn" class="btn ${state.showOshiSidePane && !state.oshiSideFilter ? "btn-primary" : "btn-tonal"}" style="padding:5px 11px;font-size:12px">
+                  ${state.showOshiSidePane && !state.oshiSideFilter ? "✕ 收起推團場次" : `📅 查看推團場次 (${allOshiMatches.length})`}
+                </button>`
+              : ""
+          }
+        </div>
+        <div class="performer-chips" style="margin-bottom:16px">
+          ${
+            state.oshiList.length
+              ? state.oshiList
+                  .map((o) => {
+                    const cnt = evs.filter((ev) => `${ev.performersRaw}\n${ev.title}\n${ev.organizer}`.toLowerCase().includes(o.toLowerCase())).length;
+                    return `<span class="performer-chip oshi" style="display:inline-flex;align-items:center;gap:6px">
+                      <span data-open-oshi="${esc(o)}" style="cursor:pointer">★ ${esc(o)} (${cnt}場)</span>
+                      <button data-remove-oshi="${esc(o)}" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:700">✕</button>
+                    </span>`;
+                  })
+                  .join("")
+              : `<span style="font-size:12.5px;color:var(--on-surface-var)">暫時未加入任何推團，可以喺下面直接點 ★ 追蹤！</span>`
+          }
+        </div>
+
+        <div class="section-heading">本月演出團體一覽 (${sortedPerformers.length})</div>
+        ${sortedPerformers
+          .map(([name, count]) => {
+            const followed = state.oshiList.some((o) => name.toLowerCase().includes(o.toLowerCase()) || o.toLowerCase() === name.toLowerCase());
+            return `
+              <div class="performer-row ${followed ? "followed" : ""}">
+                <div>
+                  <div style="font-weight:700;font-size:13.5px">${esc(name)}</div>
+                  <div style="font-size:11.5px;color:var(--on-surface-var)">本月有 ${count} 場演出</div>
+                </div>
+                <div style="display:flex;gap:4px">
+                  <button class="icon-btn" data-open-oshi="${esc(name)}" title="睇場次">🔍</button>
+                  <button class="icon-btn" data-toggle-oshi="${esc(name)}" title="${followed ? "取消追蹤" : "追蹤"}">${followed ? "★" : "☆"}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+
+    const addFn = () => {
+      const val = $("oshiInput").value.trim();
+      if (val && !state.oshiList.some((o) => o.toLowerCase() === val.toLowerCase())) {
+        state.oshiList.push(val);
+        saveJson(STORAGE_KEYS.oshi, state.oshiList);
+        renderAll();
+      }
+    };
+    $("addOshiBtn").addEventListener("click", addFn);
+    $("oshiInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") addFn();
+    });
+    const toggleBtn = $("toggleOshiEventsBtn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", () => {
+        if (state.showOshiSidePane && !state.oshiSideFilter && !state.selectedEventId) {
+          state.showOshiSidePane = false;
+        } else {
+          state.oshiSideFilter = null;
+          state.selectedEventId = null;
+          state.showOshiSidePane = true;
+        }
+        renderAll();
+        updateAdaptiveLayout();
+      });
+    }
+    $("masterPane").querySelectorAll("[data-remove-oshi]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.oshiList = state.oshiList.filter((x) => x !== btn.dataset.removeOshi);
+        saveJson(STORAGE_KEYS.oshi, state.oshiList);
+        renderAll();
+      });
+    });
+    $("masterPane").querySelectorAll("[data-toggle-oshi]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleOshi(btn.dataset.toggleOshi);
+      });
+    });
+    $("masterPane").querySelectorAll("[data-open-oshi]").forEach((el) => {
+      el.addEventListener("click", () => {
+        // Stay on Oshi tab and open matching events in side/overlay panel!
+        state.oshiSideFilter = el.dataset.openOshi;
+        state.selectedEventId = null;
+        state.showOshiSidePane = true;
+        renderAll();
+        updateAdaptiveLayout();
+      });
+    });
+
+    // If an event is selected while on Oshi tab, renderDetailPane() handles showing the event with a back button!
+    if (state.selectedEventId) {
+      return;
+    }
+
+    if (state.showOshiSidePane) {
+      const filterKw = state.oshiSideFilter;
+      const matched = filterKw
+        ? evs.filter((ev) => `${ev.performersRaw}\n${ev.title}\n${ev.organizer}`.toLowerCase().includes(filterKw.toLowerCase()))
+        : allOshiMatches;
+      const heading = filterKw
+        ? `${filterKw} 相關場次 (${matched.length})`
+        : `${state.activeTab?.name || ""} 推團相關場次 (${matched.length})`;
+
+      $("detailPane").innerHTML = `
+        <div class="detail-topbar">
+          <div class="detail-topbar-left">
+            <button id="backFromOshiListBtn" class="icon-btn detail-back-btn" aria-label="返回">←</button>
+            <strong style="font-size:15px">${esc(heading)}</strong>
+          </div>
+          <button id="closeDetailBtn" class="detail-close-btn" title="關閉側欄 (Esc)" aria-label="關閉">✕</button>
+        </div>
+        <div class="detail-content">
+          ${
+            matched.length
+              ? matched.map((e) => renderEventCardHtml(e, true)).join("")
+              : `<div class="empty-state">本月暫時未搵到相關演出</div>`
+          }
+        </div>
+      `;
+      const clsBtn = $("closeDetailBtn");
+      if (clsBtn) clsBtn.addEventListener("click", closeDetail);
+      const backBtn = $("backFromOshiListBtn");
+      if (backBtn) backBtn.addEventListener("click", closeDetail);
+      bindCardInteractions($("detailPane"), false);
+    } else {
+      $("detailPane").innerHTML = "";
+    }
+  }
+
+  function renderSavedPane() {
+    const allSaved = allLoadedEvents()
+      .filter((ev) => {
+        const st = state.savedMap[ev.id];
+        if (!st) return false;
+        if (state.savedFilter === "all") return true;
+        return st === state.savedFilter;
+      })
+      .sort((a, b) => (a.dateIso || "9999").localeCompare(b.dateIso || "9999"));
+
+    $("masterPane").innerHTML = `
+      <div class="filter-area">
+        <div class="chips-row">
+          <button class="chip ${state.savedFilter === "all" ? "active" : ""}" data-sf="all">全部 (${Object.keys(state.savedMap).length})</button>
+          <button class="chip ${state.savedFilter === "want" ? "active" : ""}" data-sf="want">♥ 我想去</button>
+          <button class="chip ${state.savedFilter === "ticketed" ? "active" : ""}" data-sf="ticketed">🎫 已買飛</button>
+        </div>
+      </div>
+      <div class="list-scroll">
+        ${
+          allSaved.length
+            ? allSaved.map((ev) => renderEventCardHtml(ev, true)).join("")
+            : `<div class="empty-state">暫時未有收藏行程<br/><small>點擊活動卡片右上角 ♡ 可快速切換「我想去 / 已買飛」</small></div>`
+        }
+      </div>
+    `;
+
+    $("masterPane").querySelectorAll("[data-sf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.savedFilter = btn.dataset.sf;
+        renderSavedPane();
+      });
+    });
+    bindCardInteractions($("masterPane"));
+  }
+
+  function renderDetailPane() {
+    if (state.navTab === "oshi" && !state.selectedEventId) return; // Oshi tab shows matching list unless an event is selected
+    const ev = getSelectedEvent();
+    if (!ev) {
+      $("detailPane").innerHTML = `<div class="empty-state" style="margin-top:60px">喺左邊揀選一個活動查看詳情</div>`;
+      return;
+    }
+
+    const fromOshiList = state.navTab === "oshi" && state.showOshiSidePane;
+
+    const tIso = todayIso();
+    const isPast = ev.dateIso && ev.dateIso < tIso;
+    const isFutureStrike = ev.isStrikethrough && (!ev.dateIso || ev.dateIso >= tIso);
+    const saved = state.savedMap[ev.id] || null;
+    const tiers = ev.priceSummary?.tiers || [];
+
+    const googleCalUrl = buildGoogleCalendarUrl(ev);
+
+    $("detailPane").innerHTML = `
+      <div class="detail-topbar">
+        <div class="detail-topbar-left">
+          <button id="backToListBtn" class="icon-btn detail-back-btn ${fromOshiList ? "always-show" : ""}" title="返回原頁" aria-label="返回">←</button>
+          <strong style="font-size:15px">${fromOshiList ? "活動詳情（按 ← 返回場次）" : "活動詳情"}</strong>
+        </div>
+        <button id="closeDetailBtn" class="detail-close-btn" title="關閉活動詳情 (Esc)" aria-label="關閉">✕</button>
+      </div>
+      <div class="detail-content">
+        <div class="detail-card hero">
+          <div class="badges-row">
+            <span class="pill ${typePillClass(ev.eventType)}">${esc(ev.eventType)}</span>
+            ${isPast ? `<span class="pill pill-type">已結束</span>` : ""}
+            ${isFutureStrike ? `<span class="pill pill-urgent">原表劃線 / 可能取消</span>` : ""}
+          </div>
+          <h2 class="detail-title ${isFutureStrike ? "struck" : ""}">${esc(ev.title)}</h2>
+          <div class="detail-meta-row"><span>📅</span><strong>${esc(ev.dateRaw || "日期待定")}</strong></div>
+          ${ev.timeRaw ? `<div class="detail-meta-row"><span>🕒</span><span>${esc(ev.timeRaw)}</span></div>` : ""}
+          ${ev.organizer ? `<div class="detail-meta-row"><span>🏢</span><span>主辦：${esc(ev.organizer.replace(/\n/g, " / "))}</span></div>` : ""}
+        </div>
+
+        ${
+          ev.signupLinks.length || ev.postLinks.length
+            ? `<div class="cta-row">
+                ${ev.signupLinks.map((u, i) => `<a class="btn btn-primary" href="${esc(u)}" target="_blank" rel="noopener">🎟️ ${i === 0 ? "立即報名" : "報名連結 " + (i + 1)}</a>`).join("")}
+                ${ev.postLinks.map((u, i) => `<a class="btn btn-tonal" href="${esc(u)}" target="_blank" rel="noopener">🔗 ${i === 0 ? "相關貼文" : "貼文連結 " + (i + 1)}</a>`).join("")}
+              </div>`
+            : ""
+        }
+
+        <div class="cta-row">
+          <button id="btnWant" class="btn ${saved === "want" ? "btn-want-active" : "btn-neutral"}">${saved === "want" ? "♥ 已標記我想去" : "♡ 我想去"}</button>
+          <button id="btnTicketed" class="btn ${saved === "ticketed" ? "btn-ticketed-active" : "btn-neutral"}">${saved === "ticketed" ? "🎫 已買飛" : "🎫 標記已買飛"}</button>
+          <a class="btn btn-outline" href="${esc(googleCalUrl)}" target="_blank" rel="noopener">📅 加 Google 日曆</a>
+          <button id="btnIcs" class="btn btn-outline">⬇ 下載 .ics</button>
+        </div>
+
+        <div class="detail-card">
+          <div class="section-heading"><span>🎤 演出團體（點擊可追蹤／取消推團）</span></div>
+          ${
+            ev.performers?.length
+              ? `<div class="performer-chips">
+                  ${ev.performers
+                    .map((p) => {
+                      const isOshi = state.oshiList.some((o) => p.toLowerCase().includes(o.toLowerCase()) || o.toLowerCase() === p.toLowerCase());
+                      return `<button class="performer-chip ${isOshi ? "oshi" : ""}" data-detail-oshi="${esc(p)}">${isOshi ? "★" : "☆"} ${esc(p)}</button>`;
+                    })
+                    .join("")}
+                </div>`
+              : ""
+          }
+          ${ev.performersRaw ? `<div class="raw-box">${esc(ev.performersRaw)}</div>` : `<div style="font-size:13px;color:var(--on-surface-var)">未列出演出團體</div>`}
+        </div>
+
+        ${
+          ev.priceRaw
+            ? `<div class="detail-card">
+                <div class="section-heading">
+                  <span>🎫 票價及截止時間整理</span>
+                  ${ev.priceSummary?.drinkNote ? `<span class="pill ${ev.priceSummary.drinkIncluded ? "pill-ticketed" : "pill-price"}">${esc(ev.priceSummary.drinkNote)}</span>` : ""}
+                </div>
+                ${tiers
+                  .map((t) => {
+                    const st = computeCutoffStatus(t.cutoffIso);
+                    const exp = st === "EXPIRED";
+                    let badge = "";
+                    if (t.cutoffDisplay) {
+                      if (st === "EXPIRED") badge = `<span class="pill pill-type">已截止 · ${esc(t.cutoffDisplay)}</span>`;
+                      else if (st === "TODAY") badge = `<span class="pill pill-urgent">🔥 今日 ${esc(t.cutoffDisplay)}</span>`;
+                      else if (st === "SOON") badge = `<span class="pill pill-soon">⏰ 即將 ${esc(t.cutoffDisplay)}</span>`;
+                      else badge = `<span class="pill pill-type-oneman">${esc(t.cutoffDisplay)}</span>`;
+                    }
+                    return `
+                      <div class="tier-row">
+                        <div>
+                          <div class="tier-label ${exp ? "expired" : ""}">${esc(t.label)}</div>
+                          ${badge ? `<div style="margin-top:4px">${badge}</div>` : ""}
+                        </div>
+                        ${!t.isDrinkFee && t.priceText ? `<div class="tier-price ${exp ? "expired" : ""}">${esc(t.priceText)}</div>` : ""}
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
+
+        ${
+          ev.notes
+            ? `<div class="detail-card hero">
+                <div class="section-heading"><span>ℹ️ 備註</span></div>
+                <div style="font-size:13.5px;white-space:pre-line;line-height:1.55">${esc(ev.notes)}</div>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+
+    const backBtn = $("backToListBtn");
+    if (backBtn) {
+      backBtn.addEventListener("click", backFromDetail);
+    }
+    const closeBtn = $("closeDetailBtn");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", closeDetail);
+    }
+    $("btnWant").addEventListener("click", () => {
+      setSavedStatus(ev.id, saved === "want" ? null : "want");
+    });
+    $("btnTicketed").addEventListener("click", () => {
+      setSavedStatus(ev.id, saved === "ticketed" ? null : "ticketed");
+    });
+    $("btnIcs").addEventListener("click", () => downloadIcs(ev));
+    $("detailPane").querySelectorAll("[data-detail-oshi]").forEach((btn) => {
+      btn.addEventListener("click", () => toggleOshi(btn.dataset.detailOshi));
+    });
+  }
+
+  function bindCardInteractions(container, switchToScheduleOnOpen = false) {
+    container.querySelectorAll("[data-cycle-save]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.cycleSave;
+        const cur = state.savedMap[id] || null;
+        const next = !cur ? "want" : cur === "want" ? "ticketed" : null;
+        setSavedStatus(id, next);
+      });
+    });
+
+    container.querySelectorAll(".event-card[data-event-id]").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.selectedEventId = card.dataset.eventId;
+        if (switchToScheduleOnOpen) {
+          state.navTab = "schedule";
+          state.showOshiSidePane = false;
+        }
+        renderAll();
+        updateAdaptiveLayout();
+      });
+    });
+  }
+
+  function toggleOshi(name) {
+    const clean = name.trim();
+    if (!clean) return;
+    const idx = state.oshiList.findIndex((o) => o.toLowerCase() === clean.toLowerCase());
+    if (idx >= 0) state.oshiList.splice(idx, 1);
+    else state.oshiList.push(clean);
+    saveJson(STORAGE_KEYS.oshi, state.oshiList);
+    renderAll();
+  }
+
+  function setSavedStatus(eventId, status) {
+    if (!status) delete state.savedMap[eventId];
+    else state.savedMap[eventId] = status;
+    saveJson(STORAGE_KEYS.saved, state.savedMap);
+    renderAll();
+  }
+
+  function buildGoogleCalendarUrl(ev) {
+    const title = ev.title.replace(/\n/g, " ");
+    const timeStr = ev.openTime || ev.startTime || "19:00";
+    const [hh, mm] = timeStr.split(":").map((n) => parseInt(n, 10) || 0);
+    let datesParam = "";
+    if (ev.dateIso) {
+      const [y, m, d] = ev.dateIso.split("-").map(Number);
+      const start = new Date(Date.UTC(y, m - 1, d, hh - 8, mm)); // HK UTC+8 -> UTC
+      const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+      const fmt = (dt) => dt.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+      datesParam = `${fmt(start)}/${fmt(end)}`;
+    }
+    const details = [
+      ev.eventType ? `【類型】${ev.eventType}` : "",
+      ev.organizer ? `【主辦】${ev.organizer}` : "",
+      ev.timeRaw ? `【時間】\n${ev.timeRaw}` : "",
+      ev.performersRaw ? `【演出】\n${ev.performersRaw}` : "",
+      ev.priceRaw ? `【票價】\n${ev.priceRaw}` : "",
+      ev.signupLinks[0] ? `【報名】${ev.signupLinks[0]}` : "",
+      ev.postLinks[0] ? `【貼文】${ev.postLinks[0]}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const params = new URLSearchParams({
+      action: "TEMPLATE",
+      text: title,
+      details,
+    });
+    if (datesParam) params.set("dates", datesParam);
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function downloadIcs(ev) {
+    const title = ev.title.replace(/\n/g, " ").replace(/[,;]/g, " ");
+    const timeStr = ev.openTime || ev.startTime || "19:00";
+    const [hh, mm] = timeStr.split(":").map((n) => parseInt(n, 10) || 0);
+    const [y, m, d] = (ev.dateIso || todayIso()).split("-").map(Number);
+    const start = new Date(Date.UTC(y, m - 1, d, hh - 8, mm));
+    const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+    const fmt = (dt) => dt.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+    const desc = [ev.performersRaw, ev.priceRaw, ev.signupLinks[0] || "", ev.postLinks[0] || ""]
+      .filter(Boolean)
+      .join("\\n")
+      .replace(/\n/g, "\\n");
+
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//HKIdolSchedule//ZH",
+      "BEGIN:VEVENT",
+      `UID:${ev.id}@hkidol`,
+      `DTSTART:${fmt(start)}`,
+      `DTEND:${fmt(end)}`,
+      `SUMMARY:${title}`,
+      `DESCRIPTION:${desc}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${ev.dateIso || "event"}-${ev.id}.ics`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function renderResourcesModal() {
+    const r = state.resources;
+    const links = [
+      { label: "📊 開啟香港地下偶像 Google 試算表", url: r.spreadsheetUrl },
+      r.wikiUrl ? { label: "📖 香港アイドル Wiki（新參搵人用）", url: r.wikiUrl } : null,
+      r.pastArchiveUrl ? { label: "🗂 過往日程存檔（Google Drive）", url: r.pastArchiveUrl } : null,
+    ].filter(Boolean);
+
+    $("resourceLinks").innerHTML = links
+      .map((l) => `<a class="btn btn-outline" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`)
+      .join("");
+  }
+
+  function renderAll() {
+    updateBadges();
+    if (state.navTab === "schedule") renderSchedulePane();
+    else if (state.navTab === "calendar") renderCalendarPane();
+    else if (state.navTab === "oshi") renderOshiPane();
+    else if (state.navTab === "saved") renderSavedPane();
+
+    renderDetailPane();
+    renderResourcesModal();
+  }
+
+  // Global Event Listeners
+  $("monthSelect").addEventListener("change", (e) => selectMonth(e.target.value, false));
+  $("refreshBtn").addEventListener("click", () => {
+    if (state.activeTab) selectMonth(state.activeTab.gid, true);
+  });
+  $("settingsBtn").addEventListener("click", () => $("settingsModal").classList.remove("hidden"));
+  $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
+  $("settingsModal").addEventListener("click", (e) => {
+    if (e.target === $("settingsModal")) $("settingsModal").classList.add("hidden");
+  });
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.navTab = btn.dataset.nav;
+      state.selectedEventId = null;
+      state.showOshiSidePane = false;
+      renderAll();
+      updateAdaptiveLayout();
+    });
+  });
+
+  document.querySelectorAll("#viewportSwitcher .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.viewportMode = btn.dataset.mode;
+      document.querySelectorAll("#viewportSwitcher .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      updateAdaptiveLayout();
+    });
+  });
+
+  const splitToggleEl = $("splitScreenToggle");
+  if (splitToggleEl) {
+    splitToggleEl.addEventListener("change", (e) => {
+      state.splitScreen = e.target.checked;
+      localStorage.setItem(STORAGE_KEYS.splitScreen, state.splitScreen ? "1" : "0");
+      updateAdaptiveLayout();
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("settingsModal").classList.contains("hidden")) {
+        $("settingsModal").classList.add("hidden");
+      } else if (state.selectedEventId) {
+        backFromDetail();
+      } else if (state.showOshiSidePane) {
+        closeDetail();
+      }
+    }
+  });
+
+  document.querySelectorAll("#themeSwitcher .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.theme = btn.dataset.theme;
+      localStorage.setItem(STORAGE_KEYS.theme, state.theme);
+      applyTheme();
+    });
+  });
+
+  window.addEventListener("resize", updateAdaptiveLayout);
+
+  loadInitial();
+})();
