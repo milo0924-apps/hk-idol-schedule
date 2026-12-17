@@ -855,6 +855,7 @@
           <button id="btnWant" class="btn ${saved === "want" ? "btn-want-active" : "btn-neutral"}">${saved === "want" ? "♥ 已標記我想去" : "♡ 我想去"}</button>
           <button id="btnTicketed" class="btn ${saved === "ticketed" ? "btn-ticketed-active" : "btn-neutral"}">${saved === "ticketed" ? "🎫 已買飛" : "🎫 標記已買飛"}</button>
           <a class="btn btn-outline" href="${esc(googleCalUrl)}" target="_blank" rel="noopener">📅 加 Google 日曆</a>
+          <button id="btnTimeTree" class="btn btn-outline">🌳 複製並開 TimeTree</button>
           <button id="btnIcs" class="btn btn-outline">⬇ 下載 .ics</button>
         </div>
 
@@ -934,6 +935,32 @@
       setSavedStatus(ev.id, saved === "ticketed" ? null : "ticketed");
     });
     $("btnIcs").addEventListener("click", () => downloadIcs(ev));
+    $("btnTimeTree").addEventListener("click", async () => {
+      const btn = $("btnTimeTree");
+      const text = [
+        ev.title.replace(/\n/g, " "),
+        ev.dateRaw ? `📅 ${ev.dateRaw}` : "",
+        ev.timeRaw ? `🕒 ${ev.timeRaw.replace(/\n/g, " / ")}` : "",
+        ev.organizer ? `🏢 主辦：${ev.organizer.replace(/\n/g, " / ")}` : "",
+        ev.performersRaw ? `✨ 演出：${ev.performersRaw.replace(/\n/g, " / ")}` : "",
+        ev.priceRaw ? `🎫 票價：\n${ev.priceRaw}` : "",
+        ev.signupLinks[0] ? `📝 報名：${ev.signupLinks[0]}` : "",
+        ev.postLinks[0] ? `🔗 貼文：${ev.postLinks[0]}` : "",
+        ev.notes ? `ℹ️ 備註：${ev.notes}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "✅ 已複製！開啟 TimeTree...";
+      } catch {
+        btn.textContent = "🌳 正在開啟 TimeTree...";
+      }
+      window.open("https://timetreeapp.com/calendars", "_blank", "noopener");
+      setTimeout(() => {
+        if (btn) btn.textContent = "🌳 複製並開 TimeTree";
+      }, 2500);
+    });
     $("detailPane").querySelectorAll("[data-detail-oshi]").forEach((btn) => {
       btn.addEventListener("click", () => toggleOshi(btn.dataset.detailOshi));
     });
