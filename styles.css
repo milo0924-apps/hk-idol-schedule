@@ -1047,6 +1047,45 @@ body {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  max-height: 78vh;
+  overflow-y: auto;
+}
+
+.sync-card {
+  background: var(--surface-low);
+  border: 1px solid var(--outline-var);
+  border-radius: 14px;
+  padding: 12px;
+}
+
+.sync-status-line {
+  font-size: 12px;
+  color: var(--on-surface-var);
+  margin: 6px 0 8px;
+  line-height: 1.45;
+}
+
+.sync-btn-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-advanced {
+  margin-top: 10px;
+  border-top: 1px solid var(--outline-var);
+  padding-top: 8px;
+}
+
+.sync-advanced summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.sync-advanced-body {
+  margin-top: 8px;
 }
 
 .setting-label {

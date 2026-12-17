@@ -14,6 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
   <!-- Desktop Z Fold 6 Posture Preview Bar (visible on wide desktop screens) -->
@@ -136,6 +137,26 @@
               <span class="slider"></span>
             </label>
           </div>
+        </div>
+        <div class="setting-section sync-card">
+          <div class="setting-label">☁️ Google 帳號跨裝置雲端同步</div>
+          <div id="googleSyncArea"></div>
+          <details class="sync-advanced">
+            <summary>進階：Google Client ID 設定 / 跨裝置同步碼</summary>
+            <div class="sync-advanced-body">
+              <label class="setting-desc" for="googleClientIdInput">Google Web OAuth Client ID（貼上後即可直接登入 Google Drive 同步）：</label>
+              <div style="display:flex;gap:6px;margin-top:4px">
+                <input id="googleClientIdInput" class="search-input" style="padding:7px 10px;font-size:12px" type="text" placeholder="xxxx.apps.googleusercontent.com" />
+                <button id="saveClientIdBtn" class="btn btn-tonal" style="padding:6px 10px;font-size:12px">儲存</button>
+              </div>
+              <div class="setting-desc" style="margin-top:10px">或免登入即時用同步碼喺手機／電腦之間搬運推團同收藏日程：</div>
+              <div style="display:flex;gap:6px;margin-top:6px">
+                <button id="exportSyncCodeBtn" class="btn btn-outline" style="flex:1;padding:7px 10px;font-size:12px">📋 複製同步碼</button>
+                <button id="importSyncCodeBtn" class="btn btn-outline" style="flex:1;padding:7px 10px;font-size:12px">📥 匯入同步碼</button>
+              </div>
+              <div id="syncCodeMsg" class="setting-desc" style="margin-top:4px;color:var(--primary)"></div>
+            </div>
+          </details>
         </div>
         <div class="setting-section">
           <div class="setting-label">社群原表及實用連結</div>

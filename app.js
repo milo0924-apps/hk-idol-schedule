@@ -1,13 +1,22 @@
 (() => {
   "use strict";
 
+  // Pre-configured Google Web OAuth Client ID for https://hkidolevent.vercel.app & localhost
+  const DEFAULT_GOOGLE_WEB_CLIENT_ID = "659568121636-6k7r1qr6um9ojp9s6e4o4kt3d83c849f.apps.googleusercontent.com";
+
   const STORAGE_KEYS = {
     oshi: "hk_idol_oshi_v1",
     saved: "hk_idol_saved_v1",
     theme: "hk_idol_theme_v1",
     hidePast: "hk_idol_hide_past_v1",
     splitScreen: "hk_idol_split_screen_v1",
+    localUpdatedAt: "hk_idol_updated_at_v1",
+    googleClientId: "hk_idol_google_client_id_v1",
+    googleEmail: "hk_idol_google_email_v1",
   };
+
+  const DRIVE_SYNC_FILENAME = "hk_idol_sync.json";
+  const GOOGLE_SCOPES = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
 
   const state = {
     tabs: [],
@@ -37,7 +46,16 @@
     oshiSideFilter: null, // null = all tracked oshis, or specific performer keyword
     isLiveServer: false,
     lastSyncText: "載入中...",
+    // Google Account Drive Sync state
+    localUpdatedAt: Number(localStorage.getItem(STORAGE_KEYS.localUpdatedAt) || "0"),
+    googleClientId: localStorage.getItem(STORAGE_KEYS.googleClientId) || DEFAULT_GOOGLE_WEB_CLIENT_ID,
+    googleAccessToken: null,
+    googleEmail: localStorage.getItem(STORAGE_KEYS.googleEmail) || "",
+    googleSyncBusy: false,
+    googleSyncMsg: "",
   };
+
+  let _autoSyncTimer = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -663,7 +681,7 @@
       const val = $("oshiInput").value.trim();
       if (val && !state.oshiList.some((o) => o.toLowerCase() === val.toLowerCase())) {
         state.oshiList.push(val);
-        saveJson(STORAGE_KEYS.oshi, state.oshiList);
+        persistUserData();
         renderAll();
       }
     };
@@ -689,7 +707,7 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         state.oshiList = state.oshiList.filter((x) => x !== btn.dataset.removeOshi);
-        saveJson(STORAGE_KEYS.oshi, state.oshiList);
+        persistUserData();
         renderAll();
       });
     });
@@ -945,21 +963,280 @@
     });
   }
 
+  function persistUserData() {
+    state.localUpdatedAt = Date.now();
+    saveJson(STORAGE_KEYS.oshi, state.oshiList);
+    saveJson(STORAGE_KEYS.saved, state.savedMap);
+    try {
+      localStorage.setItem(STORAGE_KEYS.localUpdatedAt, String(state.localUpdatedAt));
+    } catch {}
+    scheduleDriveAutoPush();
+  }
+
   function toggleOshi(name) {
     const clean = name.trim();
     if (!clean) return;
     const idx = state.oshiList.findIndex((o) => o.toLowerCase() === clean.toLowerCase());
     if (idx >= 0) state.oshiList.splice(idx, 1);
     else state.oshiList.push(clean);
-    saveJson(STORAGE_KEYS.oshi, state.oshiList);
+    persistUserData();
     renderAll();
   }
 
   function setSavedStatus(eventId, status) {
     if (!status) delete state.savedMap[eventId];
     else state.savedMap[eventId] = status;
-    saveJson(STORAGE_KEYS.saved, state.savedMap);
+    persistUserData();
     renderAll();
+  }
+
+  // ---- Google Account Drive (appDataFolder) Cross-Device Sync ----
+  function normalizeStatusToCloud(st) {
+    if (st === "ticketed" || st === "TICKETED") return "TICKETED";
+    if (st === "want" || st === "WANT_TO_GO") return "WANT_TO_GO";
+    return null;
+  }
+
+  function normalizeStatusFromCloud(st) {
+    if (st === "TICKETED" || st === "ticketed") return "ticketed";
+    if (st === "WANT_TO_GO" || st === "want") return "want";
+    return null;
+  }
+
+  function buildSyncPayload() {
+    const savedStatuses = {};
+    Object.entries(state.savedMap).forEach(([k, v]) => {
+      const norm = normalizeStatusToCloud(v);
+      if (norm) savedStatuses[k] = norm;
+    });
+    return {
+      version: 1,
+      updatedAt: state.localUpdatedAt || Date.now(),
+      oshiList: [...state.oshiList],
+      savedStatuses,
+    };
+  }
+
+  function applySyncPayload(remote, merge = false) {
+    if (!remote || typeof remote !== "object") return;
+    const remoteOshis = Array.isArray(remote.oshiList)
+      ? remote.oshiList.map((s) => String(s).trim()).filter(Boolean)
+      : [];
+    const remoteSaved = {};
+    if (remote.savedStatuses && typeof remote.savedStatuses === "object") {
+      Object.entries(remote.savedStatuses).forEach(([k, v]) => {
+        const norm = normalizeStatusFromCloud(v);
+        if (norm) remoteSaved[k] = norm;
+      });
+    }
+
+    if (merge) {
+      const mergedOshi = new Map();
+      [...remoteOshis, ...state.oshiList].forEach((o) => {
+        if (!mergedOshi.has(o.toLowerCase())) mergedOshi.set(o.toLowerCase(), o);
+      });
+      state.oshiList = Array.from(mergedOshi.values());
+      state.savedMap = { ...remoteSaved, ...state.savedMap };
+    } else {
+      state.oshiList = remoteOshis;
+      state.savedMap = remoteSaved;
+    }
+    state.localUpdatedAt = Math.max(state.localUpdatedAt, Number(remote.updatedAt || Date.now()));
+    saveJson(STORAGE_KEYS.oshi, state.oshiList);
+    saveJson(STORAGE_KEYS.saved, state.savedMap);
+    try {
+      localStorage.setItem(STORAGE_KEYS.localUpdatedAt, String(state.localUpdatedAt));
+    } catch {}
+    renderAll();
+  }
+
+  async function driveFindSyncFile(token) {
+    const q = encodeURIComponent(`name='${DRIVE_SYNC_FILENAME}' and trashed=false`);
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) throw new Error(`Drive API (${res.status})`);
+    const data = await res.json();
+    return (data.files && data.files[0]) || null;
+  }
+
+  async function driveReadSyncFile(token, fileId) {
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`讀取雲端檔案失敗 (${res.status})`);
+    return res.json();
+  }
+
+  async function driveWriteSyncFile(token, fileId, payload) {
+    const jsonStr = JSON.stringify(payload);
+    if (fileId) {
+      const res = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json; charset=utf-8",
+        },
+        body: jsonStr,
+      });
+      if (!res.ok) throw new Error(`更新雲端檔案失敗 (${res.status})`);
+      return res.json();
+    } else {
+      const boundary = "hk_idol_sync_boundary";
+      const metadata = JSON.stringify({ name: DRIVE_SYNC_FILENAME, parents: ["appDataFolder"] });
+      const body =
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${jsonStr}\r\n` +
+        `--${boundary}--`;
+      const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": `multipart/related; boundary=${boundary}`,
+        },
+        body,
+      });
+      if (!res.ok) throw new Error(`建立雲端檔案失敗 (${res.status})`);
+      return res.json();
+    }
+  }
+
+  async function syncWithGoogleDrive(mode = "smart") {
+    if (!state.googleAccessToken) return;
+    state.googleSyncBusy = true;
+    state.googleSyncMsg = "正在與 Google Drive 同步...";
+    renderGoogleSyncArea();
+    try {
+      const token = state.googleAccessToken;
+      const file = await driveFindSyncFile(token);
+      const localPayload = buildSyncPayload();
+
+      if (!file) {
+        await driveWriteSyncFile(token, null, localPayload);
+      } else {
+        const remote = await driveReadSyncFile(token, file.id);
+        const remoteTs = Number(remote?.updatedAt || 0);
+        if (mode === "merge") {
+          applySyncPayload(remote, true);
+          await driveWriteSyncFile(token, file.id, buildSyncPayload());
+        } else if (mode === "push" || state.localUpdatedAt > remoteTs) {
+          await driveWriteSyncFile(token, file.id, localPayload);
+        } else if (remoteTs > state.localUpdatedAt) {
+          applySyncPayload(remote, false);
+        }
+      }
+      const tStr = new Date().toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit" });
+      state.googleSyncMsg = `已同步至 Google Drive (${tStr})`;
+    } catch (err) {
+      state.googleSyncMsg = `同步失敗：${err.message || "請重新登入 Google 帳號"}`;
+      if (String(err.message).includes("401")) {
+        state.googleAccessToken = null;
+      }
+    } finally {
+      state.googleSyncBusy = false;
+      renderGoogleSyncArea();
+    }
+  }
+
+  function scheduleDriveAutoPush() {
+    if (!state.googleAccessToken) return;
+    clearTimeout(_autoSyncTimer);
+    _autoSyncTimer = setTimeout(() => syncWithGoogleDrive("push"), 1500);
+  }
+
+  function connectGoogleAccount() {
+    const clientId = (state.googleClientId || "").trim();
+    if (!clientId) {
+      state.googleSyncMsg = "請先展開下方「進階」並貼上 Google Web Client ID。";
+      renderGoogleSyncArea();
+      return;
+    }
+    if (!window.google?.accounts?.oauth2) {
+      state.googleSyncMsg = "Google 登入元件載入中，請稍候再試。";
+      renderGoogleSyncArea();
+      return;
+    }
+    const client = window.google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: GOOGLE_SCOPES,
+      callback: async (resp) => {
+        if (resp.error || !resp.access_token) {
+          state.googleSyncMsg = `Google 登入取消或失敗：${resp.error || ""}`;
+          renderGoogleSyncArea();
+          return;
+        }
+        state.googleAccessToken = resp.access_token;
+        try {
+          const uRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+            headers: { Authorization: `Bearer ${resp.access_token}` },
+          });
+          if (uRes.ok) {
+            const u = await uRes.json();
+            if (u.email) {
+              state.googleEmail = u.email;
+              localStorage.setItem(STORAGE_KEYS.googleEmail, u.email);
+            }
+          }
+        } catch {}
+        await syncWithGoogleDrive("merge");
+      },
+    });
+    client.requestAccessToken({ prompt: state.googleEmail ? "" : "select_account" });
+  }
+
+  function disconnectGoogleAccount() {
+    if (state.googleAccessToken && window.google?.accounts?.oauth2) {
+      try {
+        window.google.accounts.oauth2.revoke(state.googleAccessToken);
+      } catch {}
+    }
+    state.googleAccessToken = null;
+    state.googleEmail = "";
+    state.googleSyncMsg = "已中斷 Google 帳號同步";
+    localStorage.removeItem(STORAGE_KEYS.googleEmail);
+    renderGoogleSyncArea();
+  }
+
+  function renderGoogleSyncArea() {
+    const area = $("googleSyncArea");
+    if (!area) return;
+    const inp = $("googleClientIdInput");
+    if (inp && inp.value !== state.googleClientId) inp.value = state.googleClientId;
+
+    if (state.googleAccessToken) {
+      area.innerHTML = `
+        <div class="sync-status-line">
+          ✅ 已連結：<strong>${esc(state.googleEmail || "Google 帳號")}</strong><br/>
+          ${esc(state.googleSyncMsg || "推團與收藏紀錄會自動同步到 Google Drive")}
+        </div>
+        <div class="sync-btn-row">
+          <button id="syncNowBtn" class="btn btn-primary" style="flex:1;padding:8px 12px;font-size:12.5px" ${state.googleSyncBusy ? "disabled" : ""}>
+            ${state.googleSyncBusy ? "同步中..." : "🔄 立即同步"}
+          </button>
+          <button id="disconnectGoogleBtn" class="btn btn-outline" style="padding:8px 12px;font-size:12.5px">中斷連結</button>
+        </div>
+      `;
+      $("syncNowBtn").addEventListener("click", () => syncWithGoogleDrive("smart"));
+      $("disconnectGoogleBtn").addEventListener("click", disconnectGoogleAccount);
+    } else {
+      area.innerHTML = `
+        <div class="sync-status-line">
+          ${
+            state.googleEmail
+              ? `上次連結帳號：<strong>${esc(state.googleEmail)}</strong>（點擊重新連線以同步跨裝置日程）`
+              : "連結 Google 帳號後，你的「我的推團」及「我想去／已買飛」會安全備份到你專屬的 Google Drive，支援 Z Fold 6 與電腦跨裝置同步。"
+          }
+          ${state.googleSyncMsg ? `<br/><span style="color:var(--primary)">${esc(state.googleSyncMsg)}</span>` : ""}
+        </div>
+        <div class="sync-btn-row">
+          <button id="connectGoogleBtn" class="btn btn-primary" style="width:100%;padding:9px 12px;font-size:13px">
+            🔗 連結 Google 帳號同步
+          </button>
+        </div>
+      `;
+      $("connectGoogleBtn").addEventListener("click", connectGoogleAccount);
+    }
   }
 
   function buildGoogleCalendarUrl(ev) {
@@ -1031,6 +1308,7 @@
   }
 
   function renderResourcesModal() {
+    renderGoogleSyncArea();
     const r = state.resources;
     const links = [
       { label: "📊 開啟香港地下偶像 Google 試算表", url: r.spreadsheetUrl },
@@ -1089,6 +1367,49 @@
       state.splitScreen = e.target.checked;
       localStorage.setItem(STORAGE_KEYS.splitScreen, state.splitScreen ? "1" : "0");
       updateAdaptiveLayout();
+    });
+  }
+
+  const saveClientIdBtn = $("saveClientIdBtn");
+  if (saveClientIdBtn) {
+    saveClientIdBtn.addEventListener("click", () => {
+      const val = ($("googleClientIdInput")?.value || "").trim();
+      state.googleClientId = val;
+      localStorage.setItem(STORAGE_KEYS.googleClientId, val);
+      state.googleSyncMsg = val ? "已儲存 Client ID，現在可按「連結 Google 帳號同步」！" : "已清除 Client ID";
+      renderGoogleSyncArea();
+    });
+  }
+
+  const exportSyncCodeBtn = $("exportSyncCodeBtn");
+  if (exportSyncCodeBtn) {
+    exportSyncCodeBtn.addEventListener("click", async () => {
+      try {
+        const json = JSON.stringify(buildSyncPayload());
+        const b64 = btoa(unescape(encodeURIComponent(json)));
+        const code = "HKIDOL1:" + b64;
+        await navigator.clipboard.writeText(code);
+        $("syncCodeMsg").textContent = "✅ 已複製同步碼！到另一部裝置點「匯入同步碼」貼上即可同步。";
+      } catch {
+        $("syncCodeMsg").textContent = "複製失敗，請允許瀏覽器剪貼簿權限。";
+      }
+    });
+  }
+
+  const importSyncCodeBtn = $("importSyncCodeBtn");
+  if (importSyncCodeBtn) {
+    importSyncCodeBtn.addEventListener("click", () => {
+      const raw = window.prompt("請貼上從另一部裝置複製的同步碼（以 HKIDOL1: 開頭）：");
+      if (!raw) return;
+      try {
+        const clean = raw.trim().replace(/^HKIDOL1:/, "");
+        const json = decodeURIComponent(escape(atob(clean)));
+        const parsed = JSON.parse(json);
+        applySyncPayload(parsed, true);
+        $("syncCodeMsg").textContent = `✅ 已成功匯入並合併 ${state.oshiList.length} 個推團與 ${Object.keys(state.savedMap).length} 筆日程！`;
+      } catch {
+        $("syncCodeMsg").textContent = "❌ 同步碼格式無效，請確認完整貼上。";
+      }
     });
   }
 
