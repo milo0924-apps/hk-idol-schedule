@@ -32,11 +32,14 @@ PERFORMER_PREFIX_RE = re.compile(
 )
 PERFORMER_SPLIT_RE = re.compile(r"[/／×|｜、\n]+")
 
-DRINK_LINE_RE = re.compile(r"(飲品券|1\s*drink|1\s*d\b|飲料|drink\s*fee)", re.I)
+DRINK_LINE_RE = re.compile(r"(飲品[券卷劵]|1\s*drink|1\s*d\b|\$\d+\s*drink|drink\s*fee)", re.I)
 DRINK_INC_RE = re.compile(r"(已包括|已包|包含|含)\s*.*?(飲品|1\s*d|drink)", re.I)
-GROUP_TICKET_RE = re.compile(r"(二人|雙人|2人|兩人|通票|套票|雙日|2天|兩天)")
+EXTRA_FEE_RE = re.compile(r"(平台費|手續費|行政費|另收取|額外收費|另購\s*1\s*drink|另付場地)", re.I)
+DISCOUNT_LINE_RE = re.compile(r"(生理女性|女性優惠|優惠|折扣|減\s*\$|將有\s*[-－]\s*\$)", re.I)
+GROUP_TICKET_RE = re.compile(r"(二人|雙人|2人|兩人|通票|套票|雙日|2天|兩天|組合門票)")
 FREE_RE = re.compile(r"(免費|free\b|\$0\b)", re.I)
-PRICE_RE = re.compile(r"(\+)?\s*(NT\$|HK\$|MOP\$|JPY|¥|\$)\s*([0-9,]+)", re.I)
+PRICE_RE = re.compile(r"([+＋\-－])?\s*(NT\$|HK\$|MOP\$|JPY|¥|\$)\s*([0-9,]+)", re.I)
+TIER_PREFIX_RE = re.compile(r"^(s?v?vip|early|normal|door|walk[\s\-]?in|早鳥|普通|一般|現場|當日|全日|優先|標準|公眾|學生|中學生|女性|招待|特典|s\b|a\b|b\b|c\b)", re.I)
 CUTOFF_CN_RE = re.compile(
     r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:(\d{1,2})\s*[:：]\s*(\d{2}))?\s*截止"
 )
@@ -102,17 +105,15 @@ def parse_prices(price_raw: str, event_date_obj):
     drink_included = False
 
     for line in [l.strip() for l in price_raw.splitlines() if l.strip()]:
+        starts_as_tier = bool(TIER_PREFIX_RE.search(line))
+        has_drink = bool(DRINK_LINE_RE.search(line))
+        has_extra_fee = bool(EXTRA_FEE_RE.search(line))
+
         is_drink_only = (
-            (
-                bool(DRINK_LINE_RE.search(line))
-                and not any(k in line.lower() for k in ("vip", "早鳥", "early", "normal", "普通", "門票"))
-            )
-            or line.startswith("*")
-            or line.startswith("入場時")
-            or line.startswith("觀眾入場")
-            or line.startswith("所有門票")
+            (has_drink and not (starts_as_tier and not line.startswith(("所有", "以上", "每位", "各部", "入場", "進場", "觀眾", "*", "※"))))
+            or line.startswith(("*", "※", "入場時", "進場時", "觀眾入場", "所有門票", "以上所有門票", "以上價錢", "每位入場", "各部進場"))
         )
-        if is_drink_only:
+        if is_drink_only and has_drink:
             if DRINK_INC_RE.search(line):
                 drink_included = True
                 drink_note = "已包 1D"
@@ -124,6 +125,23 @@ def parse_prices(price_raw: str, event_date_obj):
                     "rawLine": line,
                     "label": line,
                     "priceText": drink_note,
+                    "numericPrice": None,
+                    "cutoffIso": None,
+                    "cutoffDisplay": None,
+                    "isDrinkFee": True,
+                    "isGroupTicket": False,
+                }
+            )
+            continue
+
+        if has_extra_fee and not starts_as_tier:
+            pm = PRICE_RE.search(line)
+            fee_txt = f"+${pm.group(3)}" if pm else None
+            tiers.append(
+                {
+                    "rawLine": line,
+                    "label": line,
+                    "priceText": fee_txt,
                     "numericPrice": None,
                     "cutoffIso": None,
                     "cutoffDisplay": None,
@@ -166,7 +184,9 @@ def parse_prices(price_raw: str, event_date_obj):
         numeric_price = None
         price_text = None
         if pm:
-            is_plus = pm.group(1) == "+"
+            sign = pm.group(1) or ""
+            is_plus = sign in ("+", "＋")
+            is_minus = sign in ("-", "－")
             cur_raw = pm.group(2).upper()
             amt_str = pm.group(3)
             amt = int(amt_str.replace(",", ""))
@@ -180,13 +200,19 @@ def parse_prices(price_raw: str, event_date_obj):
                 cur = "¥"
             else:
                 cur = "$"
+            # Distinguish real discounts (e.g. 生理女性 -$30, 早鳥 -$20, -$20優惠) from label separators (e.g. VIP-$520, Normal - $230)
+            is_discount = is_minus and (amt < 100 or bool(DISCOUNT_LINE_RE.search(line)))
             if is_plus:
                 price_text = f"+{cur}{amt_str}"
+            elif is_discount:
+                price_text = f"-{cur}{amt_str}"
             else:
                 numeric_price = amt
                 price_text = f"{cur}{amt_str}"
         elif FREE_RE.search(line):
-            numeric_price = 0
+            # Only treat as $0 base price if not a narrow member-only perk
+            if not any(k in line.lower() for k in ("會員", "line group", "生日月", "idol優惠")):
+                numeric_price = 0
             price_text = "免費"
 
         is_group = bool(GROUP_TICKET_RE.search(line))
