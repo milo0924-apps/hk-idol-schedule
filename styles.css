@@ -403,15 +403,17 @@ body {
   display: none;
   background: var(--surface-low);
   border-top: 1px solid var(--outline-var);
-  padding: 6px 8px;
+  padding: 5px 4px;
   justify-content: space-around;
   flex-shrink: 0;
 }
 
 .bottom-nav .nav-item {
   flex: 1;
-  max-width: 90px;
-  padding: 6px 4px;
+  min-width: 0;
+  max-width: 82px;
+  padding: 6px 2px;
+  width: auto;
 }
 
 /* Panes */
@@ -1086,6 +1088,134 @@ body {
 
 .sync-advanced-body {
   margin-top: 8px;
+}
+
+/* First-Launch Onboarding Modal & Guide Page */
+.onboarding-card {
+  max-width: 480px;
+}
+
+.onboarding-app-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  flex-shrink: 0;
+}
+
+.onboarding-footer {
+  padding: 0 16px 16px;
+}
+
+.platform-card {
+  background: var(--surface-low);
+  border: 1px solid var(--outline-var);
+  border-radius: 16px;
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.platform-card.recommended {
+  border: 2px solid var(--primary);
+  background: color-mix(in srgb, var(--primary-container) 32%, var(--surface-lowest));
+}
+
+.platform-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.platform-card-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.platform-card-desc {
+  font-size: 12.5px;
+  color: var(--on-surface-var);
+  line-height: 1.5;
+}
+
+.guide-container {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 16px 14px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.guide-step-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.guide-callout {
+  background: var(--soon-bg);
+  color: var(--soon-fg);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.apk-install-hint {
+  background: var(--ticketed-bg);
+  color: var(--ticketed-fg);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.guide-icon-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface-low);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.guide-icon-preview img {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
 }
 
 .setting-label {

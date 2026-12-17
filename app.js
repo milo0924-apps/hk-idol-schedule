@@ -13,6 +13,15 @@
     localUpdatedAt: "hk_idol_updated_at_v1",
     googleClientId: "hk_idol_google_client_id_v1",
     googleEmail: "hk_idol_google_email_v1",
+    onboardingSeen: "hk_idol_onboarding_seen_v1",
+  };
+
+  const GITHUB_REPO = "milo0924-apps/hk-idol-schedule";
+  const FALLBACK_APK_RELEASE = {
+    version: "v1.2.0",
+    downloadUrl: "https://github.com/milo0924-apps/hk-idol-schedule/releases/download/v1.2.0/hk-idol-schedule-v1.2.0-release.apk",
+    releasePageUrl: "https://github.com/milo0924-apps/hk-idol-schedule/releases/latest",
+    sizeLabel: "11.2 MB",
   };
 
   const DRIVE_SYNC_FILENAME = "hk_idol_sync.json";
@@ -53,6 +62,8 @@
     googleEmail: localStorage.getItem(STORAGE_KEYS.googleEmail) || "",
     googleSyncBusy: false,
     googleSyncMsg: "",
+    // Latest Android APK release metadata (dynamically refreshed from GitHub Releases API)
+    latestApk: { ...FALLBACK_APK_RELEASE },
   };
 
   let _autoSyncTimer = null;
@@ -180,9 +191,11 @@
       (state.viewportMode === "auto" && window.innerWidth < 680);
     const useSplit = !isCompact && state.splitScreen;
     const hasOpenDetail =
-      state.navTab === "oshi"
-        ? Boolean(state.selectedEventId) || state.showOshiSidePane
-        : Boolean(state.selectedEventId);
+      state.navTab === "guide"
+        ? false
+        : state.navTab === "oshi"
+          ? Boolean(state.selectedEventId) || state.showOshiSidePane
+          : Boolean(state.selectedEventId);
 
     shell.classList.toggle("compact", isCompact);
     shell.classList.toggle("overlay-detail", !useSplit);
@@ -212,10 +225,234 @@
     }
   }
 
+  // Device Detection, Latest APK Metadata & First-Launch Onboarding Modal
+  function detectPlatform() {
+    const ua = navigator.userAgent || "";
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isStandalone = window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+    return { isIOS, isAndroid, isStandalone };
+  }
+
+  async function fetchLatestApkMeta() {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const apkAsset = (data.assets || []).find((a) => /\.apk$/i.test(a.name || ""));
+      if (apkAsset && apkAsset.browser_download_url) {
+        state.latestApk = {
+          version: data.tag_name || FALLBACK_APK_RELEASE.version,
+          downloadUrl: apkAsset.browser_download_url,
+          releasePageUrl: data.html_url || FALLBACK_APK_RELEASE.releasePageUrl,
+          sizeLabel: apkAsset.size ? `${(apkAsset.size / (1024 * 1024)).toFixed(1)} MB` : FALLBACK_APK_RELEASE.sizeLabel,
+        };
+        if (state.navTab === "guide") renderGuidePane();
+        if (!$("onboardingModal").classList.contains("hidden")) renderOnboardingModal();
+      }
+    } catch {}
+  }
+
+  function renderOnboardingModal() {
+    const { isIOS, isAndroid } = detectPlatform();
+    const apk = state.latestApk;
+
+    const appleCard = `
+      <div class="platform-card ${isIOS ? "recommended" : ""}">
+        <div class="platform-card-head">
+          <div class="platform-card-title">🍎 iPhone / iPad 用家</div>
+          ${isIOS ? `<span class="pill pill-today">✨ 推薦你的裝置</span>` : `<span class="pill pill-type-oneman">Safari 變身 App</span>`}
+        </div>
+        <div class="platform-card-desc">
+          推薦用 Safari <strong>「加入主畫面」</strong>，就會變成全螢幕專屬 App 圖示，無網址列干擾、即點即查香港地下偶像時間表！
+        </div>
+        <button id="onboardingGoAppleGuideBtn" class="btn btn-primary" style="width:100%">📖 一鍵前往 iPhone 改 App 說明</button>
+      </div>
+    `;
+
+    const androidCard = `
+      <div class="platform-card ${isAndroid ? "recommended" : ""}">
+        <div class="platform-card-head">
+          <div class="platform-card-title">🤖 Android 用家（推薦安裝 APK）</div>
+          ${isAndroid ? `<span class="pill pill-today">✨ 推薦你的裝置</span>` : `<span class="pill pill-ticketed">最新版 ${esc(apk.version)}</span>`}
+        </div>
+        <div class="platform-card-desc">
+          安裝原生 Android App，支援 <strong>Z Fold 摺疊雙欄自適應</strong>、地鐵無訊號離線快取、一鍵喚醒 Google 日曆／TimeTree 及 <strong>App 內自動檢查更新</strong>！
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a id="onboardingApkBtn" class="btn btn-primary" style="flex:1" href="${esc(apk.downloadUrl)}" download>⬇️ 一鍵下載並安裝 APK (${esc(apk.version)})</a>
+        </div>
+        <div id="onboardingApkHint" class="apk-install-hint hidden">
+          ✅ 正在下載 <strong>${esc(apk.version)}</strong>（${esc(apk.sizeLabel)}）！下載完成後請點擊瀏覽器下載通知或「檔案管理」內的 <code>.apk</code> 檔 → 允許未知來源 → 按「安裝」即可。
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+          <a href="${esc(apk.releasePageUrl)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600">查看 GitHub Releases ↗</a>
+          <button id="onboardingGoAndroidGuideBtn" class="reset-link">睇安裝教學 →</button>
+        </div>
+      </div>
+    `;
+
+    $("onboardingBody").innerHTML = isAndroid ? androidCard + appleCard : appleCard + androidCard;
+
+    $("onboardingGoAppleGuideBtn").addEventListener("click", () => {
+      dismissOnboarding();
+      openGuideTab("appleGuideSection");
+    });
+    $("onboardingGoAndroidGuideBtn").addEventListener("click", () => {
+      dismissOnboarding();
+      openGuideTab("androidGuideSection");
+    });
+    $("onboardingApkBtn").addEventListener("click", () => {
+      const hint = $("onboardingApkHint");
+      if (hint) hint.classList.remove("hidden");
+    });
+  }
+
+  function showOnboardingModal(force = false) {
+    const { isStandalone } = detectPlatform();
+    if (!force) {
+      if (isStandalone) return;
+      if (localStorage.getItem(STORAGE_KEYS.onboardingSeen) === "1") return;
+    }
+    renderOnboardingModal();
+    $("onboardingModal").classList.remove("hidden");
+  }
+
+  function dismissOnboarding() {
+    try {
+      localStorage.setItem(STORAGE_KEYS.onboardingSeen, "1");
+    } catch {}
+    $("onboardingModal").classList.add("hidden");
+  }
+
+  function openGuideTab(scrollTargetId = null) {
+    state.navTab = "guide";
+    state.selectedEventId = null;
+    state.showOshiSidePane = false;
+    renderAll();
+    updateAdaptiveLayout();
+    if (scrollTargetId) {
+      requestAnimationFrame(() => {
+        const el = $(scrollTargetId);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  }
+
+  function renderGuidePane() {
+    const apk = state.latestApk;
+    $("masterPane").innerHTML = `
+      <div class="list-scroll">
+        <div class="guide-container">
+          <div class="detail-card hero" id="appleGuideSection">
+            <div class="section-heading" style="margin-bottom:6px">
+              <span>🍎 iPhone / iPad：如何將網頁版改為 App 使用</span>
+              <span class="pill pill-type-oneman">免 App Store</span>
+            </div>
+            <div class="guide-icon-preview">
+              <img src="apple-touch-icon.png" alt="HK Idol 主畫面圖示" />
+              <div style="font-size:12.5px;color:var(--on-surface-var);line-height:1.5">
+                加入主畫面後會出現呢個專屬圖示，點擊即可<strong>全螢幕開啟</strong>，體驗同原生 App 一樣順滑！
+              </div>
+            </div>
+            <div class="guide-callout" style="margin-top:10px">
+              ⚠️ <strong>重要提示</strong>：如果你係透過 <strong>Instagram、WhatsApp、Threads 或 Telegram</strong> 內建瀏覽器打開呢頁，請先按角落選單揀 <strong>「在 Safari 中開啟」</strong>，先會見到「加入主畫面」選項。
+            </div>
+            <ol class="guide-step-list" style="margin-top:12px">
+              <li class="guide-step">
+                <span class="step-num">1</span>
+                <div>用 iPhone / iPad 內置的 <strong>Safari 瀏覽器</strong> 開啟本網站（<code>hkidolevent.vercel.app</code>）。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">2</span>
+                <div>點擊 Safari 畫面最底部正中間的 <strong>「分享」按鈕（⬆️ 方框向上箭嘴）</strong>（iPad 位於右上角網址列旁）。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">3</span>
+                <div>將彈出的選單向下滑動，點擊 <strong>「加入主畫面（Add to Home Screen）」</strong>。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">4</span>
+                <div>確認名稱為 <strong>HK Idol</strong> 後按右上角 <strong>「加入（Add）」</strong>，以後喺桌面直接點圖示就即開即用！</div>
+              </li>
+            </ol>
+          </div>
+
+          <div class="detail-card" id="androidGuideSection">
+            <div class="section-heading" style="margin-bottom:6px">
+              <span>🤖 Android 用家：推薦安裝原生 APK App</span>
+              <span class="pill pill-ticketed">最新版本 ${esc(apk.version)}</span>
+            </div>
+            <div style="font-size:13px;color:var(--on-surface-var);line-height:1.55;margin-bottom:10px">
+              原生 Android App 專為 <strong>Samsung Galaxy Z Fold 6</strong> 及各款 Android 手機打造，支援<strong>摺疊雙欄自適應、地鐵無訊號離線快取、Material You 動態配色、一鍵喚醒系統日曆／TimeTree</strong>，並內建<strong>自動檢查更新</strong>！
+            </div>
+            <div class="cta-row" style="margin-bottom:10px">
+              <a id="guideApkBtn" class="btn btn-primary" href="${esc(apk.downloadUrl)}" download>⬇️ 一鍵下載最新 APK (${esc(apk.version)} · ${esc(apk.sizeLabel)})</a>
+              <a class="btn btn-outline" href="${esc(apk.releasePageUrl)}" target="_blank" rel="noopener">📦 前往 GitHub Releases</a>
+            </div>
+            <div id="guideApkHint" class="apk-install-hint hidden">
+              ✅ 已開始下載 <strong>${esc(apk.version)}</strong>！請睇下面步驟 2 完成安裝。
+            </div>
+            <ol class="guide-step-list" style="margin-top:10px">
+              <li class="guide-step">
+                <span class="step-num">1</span>
+                <div>點擊上方 <strong>「⬇️ 一鍵下載最新 APK」</strong>，等候瀏覽器下載完成。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">2</span>
+                <div>點擊下載完成的 <code>hk-idol-schedule-${esc(apk.version)}-release.apk</code> 檔案；如 Android 系統提示安全權限，請開啟 <strong>「允許安裝未知來源應用程式」</strong>。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">3</span>
+                <div>按 <strong>「安裝」</strong> 即可使用！因為已採用永久簽署密鑰，日後出新版時 App 會自動提示並可直接原地覆蓋升級，<strong>完全保留推團及收藏日程</strong>。</div>
+              </li>
+            </ol>
+          </div>
+
+          <div class="detail-card">
+            <div class="section-heading"><span>✨ 實用功能小貼士</span></div>
+            <ul class="guide-step-list">
+              <li class="guide-step">
+                <span class="step-num">★</span>
+                <div><strong>我的推團自動高亮</strong>：去「推團」頁加入喜愛團體，或者喺活動詳情直接點團體名稱，時間表同月曆即會以金色標示所有相關場次。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">♥</span>
+                <div><strong>月曆雙色標記＋置頂</strong>：點擊活動卡片右上角心心切換 <strong>我想去（粉紅）</strong> → <strong>已買飛（綠色）</strong>，月曆會分色標記，且該日活動會自動置頂。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">☁</span>
+                <div><strong>跨裝置同步日程</strong>：點右上角設定（⚙）可連結 <strong>Google 帳號</strong> 雲端同步，或者用免登入 <strong>跨裝置同步碼</strong> 喺手機與電腦之間搬運日程。</div>
+              </li>
+              <li class="guide-step">
+                <span class="step-num">🌳</span>
+                <div><strong>日曆與 TimeTree</strong>：活動詳情頁支援一鍵加入 Google 日曆、下載 <code>.ics</code>，以及「複製並開 TimeTree」快捷貼上。</div>
+              </li>
+            </ul>
+            <div style="margin-top:14px">
+              <button id="reopenOnboardingBtn" class="btn btn-tonal" style="width:100%">🔔 重新查看歡迎／安裝推薦彈窗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    $("guideApkBtn").addEventListener("click", () => {
+      const hint = $("guideApkHint");
+      if (hint) hint.classList.remove("hidden");
+    });
+    $("reopenOnboardingBtn").addEventListener("click", () => showOnboardingModal(true));
+    $("detailPane").innerHTML = "";
+  }
+
   // Data Fetching (Live Proxy API with automatic offline snapshot fallback)
   async function loadInitial() {
     applyTheme();
     updateAdaptiveLayout();
+    fetchLatestApkMeta();
+    showOnboardingModal(false);
 
     let loadedLive = false;
     try {
@@ -804,6 +1041,7 @@
   }
 
   function renderDetailPane() {
+    if (state.navTab === "guide") return;
     if (state.navTab === "oshi" && !state.selectedEventId) return; // Oshi tab shows matching list unless an event is selected
     const ev = getSelectedEvent();
     if (!ev) {
@@ -1354,6 +1592,7 @@
     else if (state.navTab === "calendar") renderCalendarPane();
     else if (state.navTab === "oshi") renderOshiPane();
     else if (state.navTab === "saved") renderSavedPane();
+    else if (state.navTab === "guide") renderGuidePane();
 
     renderDetailPane();
     renderResourcesModal();
@@ -1368,6 +1607,12 @@
   $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
   $("settingsModal").addEventListener("click", (e) => {
     if (e.target === $("settingsModal")) $("settingsModal").classList.add("hidden");
+  });
+
+  $("closeOnboardingBtn").addEventListener("click", dismissOnboarding);
+  $("dismissOnboardingBtn").addEventListener("click", dismissOnboarding);
+  $("onboardingModal").addEventListener("click", (e) => {
+    if (e.target === $("onboardingModal")) dismissOnboarding();
   });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -1442,7 +1687,9 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!$("settingsModal").classList.contains("hidden")) {
+      if (!$("onboardingModal").classList.contains("hidden")) {
+        dismissOnboarding();
+      } else if (!$("settingsModal").classList.contains("hidden")) {
         $("settingsModal").classList.add("hidden");
       } else if (state.selectedEventId) {
         backFromDetail();
