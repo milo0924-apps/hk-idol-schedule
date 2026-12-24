@@ -16,6 +16,8 @@
     onboardingSeen: "hk_idol_onboarding_seen_v1",
   };
 
+  const CALL_GUIDE_URL =
+    "https://docs.google.com/spreadsheets/u/0/d/10_KclF6WjViv94ouhYfsReelA-WRf2zv5joEZ6FUc3I/htmlview";
   const GITHUB_REPO = "milo0924-apps/hk-idol-schedule";
   const FALLBACK_APK_RELEASE = {
     version: "v1.2.0",
@@ -67,6 +69,72 @@
   };
 
   let _autoSyncTimer = null;
+  let _swipeToastTimer = null;
+
+  function showSwipeToast(msg) {
+    const el = $("swipeToast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(_swipeToastTimer);
+    _swipeToastTimer = setTimeout(() => el.classList.add("hidden"), 1600);
+  }
+
+  function updateMonthStepButtons() {
+    const prevBtn = $("prevMonthBtn");
+    const nextBtn = $("nextMonthBtn");
+    if (!prevBtn || !nextBtn || !state.activeTab) return;
+    const idx = state.tabs.findIndex((t) => t.gid === state.activeTab.gid);
+    prevBtn.disabled = idx <= 0;
+    nextBtn.disabled = idx < 0 || idx >= state.tabs.length - 1;
+  }
+
+  function switchMonthByOffset(delta) {
+    if (!state.activeTab || !state.tabs.length) return;
+    const idx = state.tabs.findIndex((t) => t.gid === state.activeTab.gid);
+    if (idx < 0) return;
+    const target = state.tabs[idx + delta];
+    if (!target) {
+      showSwipeToast(delta > 0 ? "已經係最新月份" : "已經係最早月份");
+      return;
+    }
+    showSwipeToast(`已切換至 ${target.name}`);
+    selectMonth(target.gid, false);
+  }
+
+  function attachMonthSwipe(container) {
+    if (!container) return;
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+
+    container.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        if (e.target.closest(".chips-row")) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        tracking = true;
+      },
+      { passive: true }
+    );
+
+    container.addEventListener(
+      "touchend",
+      (e) => {
+        if (!tracking || !e.changedTouches.length) return;
+        tracking = false;
+        const dx = e.changedTouches[0].clientX - startX;
+        const dy = e.changedTouches[0].clientY - startY;
+        if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          // Swipe left (dx < 0) -> next month; swipe right (dx > 0) -> previous month
+          switchMonthByOffset(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true }
+    );
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -212,6 +280,7 @@
     state.oshiSideFilter = null;
     renderAll();
     updateAdaptiveLayout();
+    updateMonthStepButtons();
   }
 
   function backFromDetail() {
@@ -543,6 +612,7 @@
 
     renderAll();
     updateAdaptiveLayout();
+    updateMonthStepButtons();
   }
 
   function renderMonthSelect() {
@@ -637,12 +707,11 @@
     });
   }
 
-  function renderSchedulePane() {
-    const evs = currentEvents();
-    const types = [...new Set(evs.map((e) => e.eventType).filter(Boolean))].sort();
-    const filtered = getFilteredScheduleEvents();
+  function buildScheduleListHtml(filtered) {
+    if (!filtered.length) {
+      return `<div class="empty-state">沒有符合篩選條件的活動</div>`;
+    }
     const tIso = todayIso();
-
     const groups = new Map();
     filtered.forEach((ev) => {
       const key = ev.dateRaw || "日期待定";
@@ -650,24 +719,44 @@
       groups.get(key).push(ev);
     });
 
-    const hasFilter = state.searchQuery || state.selectedType || state.onlyOshi || state.onlyUrgent;
+    const upcomingGroups = [];
+    const pastGroups = [];
+    groups.forEach((dayEvents, dateHdr) => {
+      const sortedDay = sortDayEventsPinnedFirst(dayEvents);
+      const firstIso = sortedDay.find((e) => e.dateIso)?.dateIso || null;
+      if (firstIso && firstIso < tIso) {
+        pastGroups.push([dateHdr, sortedDay, false]);
+      } else {
+        upcomingGroups.push([dateHdr, sortedDay, firstIso === tIso]);
+      }
+    });
 
-    let listHtml = "";
-    if (!filtered.length) {
-      listHtml = `<div class="empty-state">沒有符合篩選條件的活動</div>`;
-    } else {
-      groups.forEach((dayEvents, dateHdr) => {
-        const sortedDay = sortDayEventsPinnedFirst(dayEvents);
-        const isToday = sortedDay[0]?.dateIso === tIso;
-        listHtml += `
-          <div class="date-header ${isToday ? "today" : ""}">
-            <span>${esc(dateHdr)} ${isToday ? '<span class="pill pill-today">今天</span>' : ""}</span>
-            <span>${sortedDay.length} 場</span>
-          </div>
-          ${sortedDay.map((ev) => renderEventCardHtml(ev, false)).join("")}
-        `;
-      });
+    const renderGroup = ([dateHdr, sortedDay, isToday]) => `
+      <div class="date-header ${isToday ? "today" : ""}">
+        <span>${esc(dateHdr)} ${isToday ? '<span class="pill pill-today">今天</span>' : ""}</span>
+        <span>${sortedDay.length} 場</span>
+      </div>
+      ${sortedDay.map((ev) => renderEventCardHtml(ev, false)).join("")}
+    `;
+
+    let html = `<div class="swipe-hint">← 左右滑動可切換月份 →</div>`;
+    html += upcomingGroups.map(renderGroup).join("");
+    if (pastGroups.length) {
+      if (upcomingGroups.length) {
+        const pastCount = pastGroups.reduce((acc, g) => acc + g[1].length, 0);
+        html += `<div class="past-divider">📂 已結束日期（本月過往 ${pastCount} 場）</div>`;
+      }
+      html += pastGroups.map(renderGroup).join("");
     }
+    return html;
+  }
+
+  function renderSchedulePane() {
+    const evs = currentEvents();
+    const types = [...new Set(evs.map((e) => e.eventType).filter(Boolean))].sort();
+    const filtered = getFilteredScheduleEvents();
+    const hasFilter = state.searchQuery || state.selectedType || state.onlyOshi || state.onlyUrgent;
+    const listHtml = buildScheduleListHtml(filtered);
 
     $("masterPane").innerHTML = `
       <div class="filter-area">
@@ -730,34 +819,13 @@
     });
 
     bindCardInteractions($("masterPane"));
+    attachMonthSwipe($("masterPane").querySelector(".list-scroll"));
   }
 
   function renderScheduleListOnly() {
     const filtered = getFilteredScheduleEvents();
     const evs = currentEvents();
-    const tIso = todayIso();
-    const groups = new Map();
-    filtered.forEach((ev) => {
-      const key = ev.dateRaw || "日期待定";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(ev);
-    });
-    let listHtml = "";
-    if (!filtered.length) {
-      listHtml = `<div class="empty-state">沒有符合篩選條件的活動</div>`;
-    } else {
-      groups.forEach((dayEvents, dateHdr) => {
-        const sortedDay = sortDayEventsPinnedFirst(dayEvents);
-        const isToday = sortedDay[0]?.dateIso === tIso;
-        listHtml += `
-          <div class="date-header ${isToday ? "today" : ""}">
-            <span>${esc(dateHdr)} ${isToday ? '<span class="pill pill-today">今天</span>' : ""}</span>
-            <span>${sortedDay.length} 場</span>
-          </div>
-          ${sortedDay.map((ev) => renderEventCardHtml(ev, false)).join("")}
-        `;
-      });
-    }
+    const listHtml = buildScheduleListHtml(filtered);
     const scroll = $("masterPane").querySelector(".list-scroll");
     if (scroll) {
       scroll.innerHTML = listHtml;
@@ -819,6 +887,7 @@
 
     $("masterPane").innerHTML = `
       <div class="list-scroll">
+        <div class="swipe-hint">← 左右滑動月曆可切換月份 →</div>
         <div class="calendar-card">
           <div class="cal-weekdays">
             <div class="cal-weekday">日</div><div class="cal-weekday">一</div><div class="cal-weekday">二</div>
@@ -845,6 +914,7 @@
       });
     });
     bindCardInteractions($("masterPane"));
+    attachMonthSwipe($("masterPane").querySelector(".list-scroll"));
   }
 
   function renderOshiPane() {
@@ -1576,6 +1646,7 @@
     renderGoogleSyncArea();
     const r = state.resources;
     const links = [
+      { label: "📣 香港地下偶像打CALL教學表", url: CALL_GUIDE_URL },
       { label: "📊 開啟香港地下偶像 Google 試算表", url: r.spreadsheetUrl },
       r.wikiUrl ? { label: "📖 香港アイドル Wiki（新參搵人用）", url: r.wikiUrl } : null,
       r.pastArchiveUrl ? { label: "🗂 過往日程存檔（Google Drive）", url: r.pastArchiveUrl } : null,
@@ -1600,6 +1671,8 @@
 
   // Global Event Listeners
   $("monthSelect").addEventListener("change", (e) => selectMonth(e.target.value, false));
+  $("prevMonthBtn").addEventListener("click", () => switchMonthByOffset(-1));
+  $("nextMonthBtn").addEventListener("click", () => switchMonthByOffset(1));
   $("refreshBtn").addEventListener("click", () => {
     if (state.activeTab) selectMonth(state.activeTab.gid, true);
   });
