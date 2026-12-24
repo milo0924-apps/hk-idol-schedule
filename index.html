@@ -52,17 +52,23 @@
           </div>
         </div>
         <div class="top-bar-actions">
-          <a
+          <button
+            id="quickSplitBtn"
+            class="quick-split-btn"
+            type="button"
+            title="一鍵切換半屏分屏 / 全屏顯示"
+          >
+            ◫ 半屏
+          </button>
+          <button
             id="callGuideBtn"
             class="call-guide-btn"
-            href="https://docs.google.com/spreadsheets/u/0/d/10_KclF6WjViv94ouhYfsReelA-WRf2zv5joEZ6FUc3I/htmlview"
-            target="_blank"
-            rel="noopener"
-            title="開啟香港地下偶像打CALL教學表"
+            type="button"
+            title="開啟 App 內打CALL教學頁"
           >
             <span aria-hidden="true">📣</span>
-            <span class="call-guide-label">打CALL教學</span>
-          </a>
+            <span class="call-guide-label">打CALL</span>
+          </button>
           <button id="refreshBtn" class="icon-btn" title="重新同步 Google 試算表" aria-label="重新同步">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           </button>
@@ -92,6 +98,10 @@
             <span class="nav-icon">♥</span>
             <span class="nav-label">行程</span>
             <span class="nav-badge hidden" id="savedBadgeRail">0</span>
+          </button>
+          <button class="nav-item" data-nav="call">
+            <span class="nav-icon">📣</span>
+            <span class="nav-label">打CALL</span>
           </button>
           <button class="nav-item" data-nav="guide">
             <span class="nav-icon">📖</span>

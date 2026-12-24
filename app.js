@@ -14,6 +14,8 @@
     googleClientId: "hk_idol_google_client_id_v1",
     googleEmail: "hk_idol_google_email_v1",
     onboardingSeen: "hk_idol_onboarding_seen_v1",
+    callFavs: "hk_idol_call_favs_v1",
+    callFontSize: "hk_idol_call_font_v1",
   };
 
   const CALL_GUIDE_URL =
@@ -66,6 +68,18 @@
     googleSyncMsg: "",
     // Latest Android APK release metadata (dynamically refreshed from GitHub Releases API)
     latestApk: { ...FALLBACK_APK_RELEASE },
+    // In-App Call Guide state
+    callTabs: [],
+    activeCallTab: null, // { name, gid }
+    callDataByGid: {},
+    callLoading: false,
+    callError: "",
+    callSearch: "",
+    callOnlyFav: false,
+    callBarFilter: "all", // all | MIX | 口上 | 4 | 8 | 12 | 16
+    selectedCallItemId: null,
+    callFavIds: loadJson("hk_idol_call_favs_v1", []),
+    callFontSize: Number(localStorage.getItem("hk_idol_call_font_v1") || "16"),
   };
 
   let _autoSyncTimer = null;
@@ -261,9 +275,11 @@
     const hasOpenDetail =
       state.navTab === "guide"
         ? false
-        : state.navTab === "oshi"
-          ? Boolean(state.selectedEventId) || state.showOshiSidePane
-          : Boolean(state.selectedEventId);
+        : state.navTab === "call"
+          ? Boolean(state.selectedCallItemId)
+          : state.navTab === "oshi"
+            ? Boolean(state.selectedEventId) || state.showOshiSidePane
+            : Boolean(state.selectedEventId);
 
     shell.classList.toggle("compact", isCompact);
     shell.classList.toggle("overlay-detail", !useSplit);
@@ -272,10 +288,26 @@
 
     const splitToggle = $("splitScreenToggle");
     if (splitToggle) splitToggle.checked = state.splitScreen;
+    const quickBtn = $("quickSplitBtn");
+    if (quickBtn) {
+      quickBtn.textContent = state.splitScreen ? "◫ 半屏" : "▢ 全屏";
+      quickBtn.title = state.splitScreen ? "目前為半屏分屏，點擊切換為全屏顯示" : "目前為全屏顯示，點擊切換為半屏分屏";
+    }
+  }
+
+  function toggleSplitScreenMode() {
+    state.splitScreen = !state.splitScreen;
+    try {
+      localStorage.setItem(STORAGE_KEYS.splitScreen, state.splitScreen ? "1" : "0");
+    } catch {}
+    showSwipeToast(state.splitScreen ? "已切換為半屏分屏顯示" : "已切換為全屏顯示");
+    renderAll();
+    updateAdaptiveLayout();
   }
 
   function closeDetail() {
     state.selectedEventId = null;
+    state.selectedCallItemId = null;
     state.showOshiSidePane = false;
     state.oshiSideFilter = null;
     renderAll();
@@ -284,7 +316,11 @@
   }
 
   function backFromDetail() {
-    if (state.navTab === "oshi" && state.selectedEventId && state.showOshiSidePane) {
+    if (state.navTab === "call" && state.selectedCallItemId) {
+      state.selectedCallItemId = null;
+      renderAll();
+      updateAdaptiveLayout();
+    } else if (state.navTab === "oshi" && state.selectedEventId && state.showOshiSidePane) {
       // Return from event detail straight back to the Oshi events list!
       state.selectedEventId = null;
       renderAll();
@@ -640,6 +676,8 @@
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.nav === state.navTab);
     });
+    const callBtn = $("callGuideBtn");
+    if (callBtn) callBtn.classList.toggle("active", state.navTab === "call");
     $("syncStatusText").textContent = state.lastSyncText;
   }
 
@@ -1054,7 +1092,10 @@
             <button id="backFromOshiListBtn" class="icon-btn detail-back-btn" aria-label="返回">←</button>
             <strong style="font-size:15px">${esc(heading)}</strong>
           </div>
-          <button id="closeDetailBtn" class="detail-close-btn" title="關閉側欄 (Esc)" aria-label="關閉">✕</button>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button id="oshiSplitToggleBtn" class="detail-split-btn" title="一鍵切換半屏 / 全屏">${state.splitScreen ? "⤢ 全屏" : "◫ 半屏"}</button>
+            <button id="closeDetailBtn" class="detail-close-btn" title="關閉側欄 (Esc)" aria-label="關閉">✕</button>
+          </div>
         </div>
         <div class="detail-content">
           ${
@@ -1066,6 +1107,8 @@
       `;
       const clsBtn = $("closeDetailBtn");
       if (clsBtn) clsBtn.addEventListener("click", closeDetail);
+      const oSplitBtn = $("oshiSplitToggleBtn");
+      if (oSplitBtn) oSplitBtn.addEventListener("click", toggleSplitScreenMode);
       const backBtn = $("backFromOshiListBtn");
       if (backBtn) backBtn.addEventListener("click", closeDetail);
       bindCardInteractions($("detailPane"), false);
@@ -1110,8 +1153,399 @@
     bindCardInteractions($("masterPane"));
   }
 
+  // ---- In-App Call Guide (打CALL教學) ----
+  async function ensureCallGuideLoaded(forceRefresh = false) {
+    if (!state.callTabs.length || forceRefresh) {
+      state.callLoading = true;
+      state.callError = "";
+      renderCallGuidePane();
+      try {
+        const res = await fetch(`/api/call_guide?mode=tabs${forceRefresh ? "&refresh=1" : ""}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.callTabs = data.tabs || [];
+      } catch (e) {
+        state.callError = `無法載入打CALL教學分頁：${e.message || "請稍後重試"}`;
+        state.callLoading = false;
+        renderCallGuidePane();
+        return;
+      }
+    }
+    if (!state.activeCallTab && state.callTabs.length) {
+      state.activeCallTab = state.callTabs.find((t) => t.name === "MIX") || state.callTabs[0];
+    }
+    if (state.activeCallTab) {
+      await loadCallTab(state.activeCallTab, forceRefresh);
+    } else {
+      state.callLoading = false;
+      renderCallGuidePane();
+    }
+  }
+
+  async function loadCallTab(tab, forceRefresh = false) {
+    state.activeCallTab = tab;
+    state.selectedCallItemId = null;
+    state.callError = "";
+    if (!forceRefresh && state.callDataByGid[tab.gid]) {
+      renderAll();
+      updateAdaptiveLayout();
+      return;
+    }
+    state.callLoading = true;
+    renderCallGuidePane();
+    try {
+      const url = `/api/call_guide?gid=${encodeURIComponent(tab.gid)}&name=${encodeURIComponent(tab.name)}${forceRefresh ? "&refresh=1" : ""}`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.callDataByGid[tab.gid] = data;
+    } catch (e) {
+      state.callError = `載入「${tab.name}」失敗：${e.message || "請稍後重試"}`;
+    } finally {
+      state.callLoading = false;
+      renderAll();
+      updateAdaptiveLayout();
+    }
+  }
+
+  function toggleCallFav(itemId) {
+    const idx = state.callFavIds.indexOf(itemId);
+    if (idx >= 0) state.callFavIds.splice(idx, 1);
+    else state.callFavIds.push(itemId);
+    saveJson(STORAGE_KEYS.callFavs, state.callFavIds);
+    renderCallGuidePane();
+    renderCallDetailPane();
+  }
+
+  function findSelectedCallItem() {
+    if (!state.selectedCallItemId || !state.activeCallTab) return null;
+    const tabData = state.callDataByGid[state.activeCallTab.gid];
+    if (!tabData) return null;
+    for (const sec of tabData.sections || []) {
+      const found = (sec.items || []).find((it) => it.id === state.selectedCallItemId);
+      if (found) return { sectionName: sec.name, item: found };
+    }
+    return null;
+  }
+
+  function renderCallGuidePane() {
+    const tab = state.activeCallTab;
+    const data = tab ? state.callDataByGid[tab.gid] : null;
+    const q = state.callSearch.trim().toLowerCase();
+
+    const tabsHtml = state.callTabs
+      .map(
+        (t) =>
+          `<button class="chip ${tab && tab.gid === t.gid ? "active" : ""}" data-call-tab="${esc(t.gid)}">${esc(t.name)}</button>`
+      )
+      .join("");
+
+    let bodyHtml = "";
+    if (state.callLoading && !data) {
+      bodyHtml = `<div class="empty-state">正在整理「${esc(tab?.name || "打CALL教學")}」排版資料...</div>`;
+    } else if (state.callError && !data) {
+      bodyHtml = `<div class="empty-state">${esc(state.callError)}<br/><br/><button id="retryCallBtn" class="btn btn-tonal">重試</button></div>`;
+    } else if (!data) {
+      bodyHtml = `<div class="empty-state">請選擇上方分類分頁</div>`;
+    } else if (data.mode === "bars") {
+      const barFilters = [
+        { k: "all", label: "全部" },
+        { k: "MIX", label: "MIX" },
+        { k: "口上", label: "口上" },
+        { k: "4", label: "4小節" },
+        { k: "8", label: "8小節" },
+        { k: "12", label: "12小節" },
+        { k: "16", label: "16小節" },
+      ];
+      const entries = (data.barEntries || []).filter((e) => {
+        if (state.callBarFilter === "MIX" || state.callBarFilter === "口上") {
+          if (e.category !== state.callBarFilter) return false;
+        } else if (state.callBarFilter !== "all") {
+          if (!String(e.bars).includes(state.callBarFilter)) return false;
+        }
+        if (q && !`${e.name} ${e.category} ${e.bars}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      bodyHtml = `
+        <div class="chips-row" style="margin-bottom:8px">
+          ${barFilters.map((f) => `<button class="chip ${state.callBarFilter === f.k ? "active" : ""}" data-bar-filter="${f.k}">${f.label}</button>`).join("")}
+        </div>
+        <div style="font-size:12px;color:var(--on-surface-var);margin-bottom:8px">共 ${entries.length} 項（點擊任何一項可直接跳去搜尋完整教學）</div>
+        ${
+          entries.length
+            ? entries
+                .map(
+                  (e) => `
+                <div class="bar-row" data-jump-call-cat="${esc(e.category)}" data-jump-call-q="${esc(e.name.split("(")[0].trim())}">
+                  <div style="min-width:0">
+                    <span class="pill ${e.category === "口上" ? "pill-type-bday" : "pill-type-oneman"}" style="margin-right:6px">${esc(e.category)}</span>
+                    <strong style="font-size:13.5px">${esc(e.name)}</strong>
+                  </div>
+                  <span class="pill pill-price">${esc(e.bars)}小節</span>
+                </div>
+              `
+                )
+                .join("")
+            : `<div class="empty-state">找不到符合條件的小節項目</div>`
+        }
+      `;
+    } else if (data.mode === "guide") {
+      const secs = (data.sections || []).filter((s) => {
+        if (!q) return true;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.items || []).some((it) => `${it.title} ${it.body}`.toLowerCase().includes(q))
+        );
+      });
+      bodyHtml = secs.length
+        ? secs
+            .map(
+              (s) => `
+              <div class="detail-card" style="margin-bottom:10px">
+                <div class="section-heading">${esc(s.name)}</div>
+                ${(s.items || [])
+                  .map(
+                    (it) => `
+                  <div style="font-size:13.5px;white-space:pre-line;line-height:1.65;color:var(--on-surface)">${esc(it.body)}</div>
+                  ${
+                    it.links?.length
+                      ? `<div class="cta-row" style="margin-top:10px">${it.links
+                          .map((l) => `<a class="btn btn-tonal" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`)
+                          .join("")}</div>`
+                      : ""
+                  }
+                `
+                  )
+                  .join("")}
+              </div>
+            `
+            )
+            .join("")
+        : `<div class="empty-state">沒有符合搜尋的入門說明</div>`;
+    } else {
+      let totalShown = 0;
+      const secHtmls = [];
+      (data.sections || []).forEach((sec) => {
+        const items = (sec.items || []).filter((it) => {
+          if (state.callOnlyFav && !state.callFavIds.includes(it.id)) return false;
+          if (q) {
+            const hay = `${sec.name}\n${it.title}\n${it.subtitle}\n${it.body}\n${it.bars || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+        if (!items.length) return;
+        totalShown += items.length;
+        secHtmls.push(`
+          <div class="date-header">
+            <span>${esc(sec.name)}</span>
+            <span>${items.length} 條</span>
+          </div>
+          ${items
+            .map((it) => {
+              const isFav = state.callFavIds.includes(it.id);
+              const isSel = state.selectedCallItemId === it.id;
+              return `
+                <article class="event-card ${isSel ? "selected" : ""} ${isFav ? "oshi-match" : ""}" data-call-item-id="${esc(it.id)}">
+                  <div class="card-top">
+                    <div class="card-meta-left">
+                      ${it.bars ? `<span class="pill pill-type-oneman">${esc(it.bars)}</span>` : ""}
+                      ${it.subtitle ? `<span class="pill pill-type-bday">${esc(it.subtitle)}</span>` : ""}
+                      ${it.links?.length ? `<span class="pill pill-ticketed">▶ 影片/連結</span>` : ""}
+                    </div>
+                    <button class="save-btn" data-toggle-call-fav="${esc(it.id)}" title="收藏常用打CALL">${isFav ? "★" : "☆"}</button>
+                  </div>
+                  <div class="card-title">${esc(it.title)}</div>
+                  <div class="call-preview-snippet">${esc(it.body)}</div>
+                </article>
+              `;
+            })
+            .join("")}
+        `);
+      });
+      bodyHtml = totalShown
+        ? secHtmls.join("")
+        : `<div class="empty-state">${state.callOnlyFav ? "此分類暫未收藏常用打CALL，點擊卡片右上角 ☆ 即可收藏！" : "找不到符合條件的打CALL教學"}</div>`;
+    }
+
+    $("masterPane").innerHTML = `
+      <div class="filter-area">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <strong style="font-size:14.5px">📣 香港地下偶像打CALL教學</strong>
+          <div style="display:flex;gap:6px">
+            <button id="refreshCallBtn" class="chip" title="重新同步">↻ 同步</button>
+            <a class="chip" href="${esc(CALL_GUIDE_URL)}" target="_blank" rel="noopener" style="text-decoration:none">↗ 原表</a>
+          </div>
+        </div>
+        <div class="chips-row" style="margin-bottom:8px">${tabsHtml}</div>
+        <div class="search-box" style="margin-bottom:6px">
+          <span class="search-icon">🔍</span>
+          <input id="callSearchInput" class="search-input" type="text" placeholder="搜尋 MIX、口上、歌名、團體、羅馬音..." value="${esc(state.callSearch)}" />
+          ${state.callSearch ? `<button id="clearCallSearchBtn" class="search-clear" title="清除">✕</button>` : ""}
+        </div>
+        ${
+          data?.mode === "cards"
+            ? `<div class="chips-row">
+                <button class="chip ${state.callOnlyFav ? "active" : ""}" id="toggleCallOnlyFavBtn">★ 常用收藏 (${state.callFavIds.length})</button>
+              </div>`
+            : ""
+        }
+      </div>
+      <div class="list-scroll">${bodyHtml}</div>
+    `;
+
+    $("masterPane").querySelectorAll("[data-call-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = state.callTabs.find((x) => x.gid === btn.dataset.callTab);
+        if (t) loadCallTab(t, false);
+      });
+    });
+    const rBtn = $("refreshCallBtn");
+    if (rBtn) rBtn.addEventListener("click", () => ensureCallGuideLoaded(true));
+    const retryBtn = $("retryCallBtn");
+    if (retryBtn) retryBtn.addEventListener("click", () => ensureCallGuideLoaded(true));
+
+    const sInp = $("callSearchInput");
+    if (sInp) {
+      sInp.addEventListener("input", (e) => {
+        state.callSearch = e.target.value;
+        renderCallGuidePane();
+        const fresh = $("callSearchInput");
+        if (fresh) {
+          fresh.focus();
+          fresh.setSelectionRange(fresh.value.length, fresh.value.length);
+        }
+      });
+    }
+    const cBtn = $("clearCallSearchBtn");
+    if (cBtn) {
+      cBtn.addEventListener("click", () => {
+        state.callSearch = "";
+        renderCallGuidePane();
+      });
+    }
+    const favFilterBtn = $("toggleCallOnlyFavBtn");
+    if (favFilterBtn) {
+      favFilterBtn.addEventListener("click", () => {
+        state.callOnlyFav = !state.callOnlyFav;
+        renderCallGuidePane();
+      });
+    }
+    $("masterPane").querySelectorAll("[data-bar-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.callBarFilter = btn.dataset.barFilter;
+        renderCallGuidePane();
+      });
+    });
+    $("masterPane").querySelectorAll("[data-jump-call-cat]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const cat = row.dataset.jumpCallCat;
+        const kw = row.dataset.jumpCallQ;
+        const targetTab = state.callTabs.find((t) => t.name === cat);
+        if (targetTab) {
+          state.callSearch = kw;
+          loadCallTab(targetTab, false);
+        }
+      });
+    });
+    $("masterPane").querySelectorAll("[data-toggle-call-fav]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleCallFav(btn.dataset.toggleCallFav);
+      });
+    });
+    $("masterPane").querySelectorAll("[data-call-item-id]").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.selectedCallItemId = card.dataset.callItemId;
+        renderCallGuidePane();
+        renderCallDetailPane();
+        updateAdaptiveLayout();
+      });
+    });
+  }
+
+  function renderCallDetailPane() {
+    if (state.navTab !== "call") return;
+    const found = findSelectedCallItem();
+    if (!found) {
+      $("detailPane").innerHTML = "";
+      return;
+    }
+    const { sectionName, item } = found;
+    const isFav = state.callFavIds.includes(item.id);
+
+    $("detailPane").innerHTML = `
+      <div class="detail-topbar">
+        <div class="detail-topbar-left">
+          <button id="backFromCallBtn" class="icon-btn detail-back-btn" aria-label="返回">←</button>
+          <strong style="font-size:15px">📣 打CALL閱讀器</strong>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <div class="font-size-bar">
+            <button id="callFontDown" class="font-size-btn" title="縮小字體">A-</button>
+            <span style="font-size:11px;font-weight:700;padding:0 3px">${state.callFontSize}</span>
+            <button id="callFontUp" class="font-size-btn" title="放大字體">A+</button>
+          </div>
+          <button id="callSplitToggleBtn" class="detail-split-btn" title="一鍵切換半屏 / 全屏">${state.splitScreen ? "⤢ 全屏" : "◫ 半屏"}</button>
+          <button id="closeCallDetailBtn" class="detail-close-btn" title="關閉 (Esc)" aria-label="關閉">✕</button>
+        </div>
+      </div>
+      <div class="detail-content">
+        <div class="detail-card hero">
+          <div class="badges-row">
+            <span class="pill pill-type-oneman">${esc(state.activeCallTab?.name || "打CALL")}</span>
+            <span class="pill pill-type">${esc(sectionName)}</span>
+            ${item.bars ? `<span class="pill pill-oshi">${esc(item.bars)}</span>` : ""}
+            ${item.subtitle ? `<span class="pill pill-type-bday">${esc(item.subtitle)}</span>` : ""}
+          </div>
+          <h2 class="detail-title" style="margin-bottom:4px">${esc(item.title)}</h2>
+        </div>
+
+        <div class="cta-row">
+          <button id="copyCallBodyBtn" class="btn btn-primary">📋 複製打CALL文字</button>
+          <button id="favCallDetailBtn" class="btn ${isFav ? "btn-want-active" : "btn-neutral"}">${isFav ? "★ 已收藏常用" : "☆ 收藏常用"}</button>
+          ${(item.links || [])
+            .map((l) => `<a class="btn btn-tonal" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`)
+            .join("")}
+        </div>
+
+        <div class="chant-reader-box" id="chantReaderBox" style="font-size:${state.callFontSize}px">${esc(item.body)}</div>
+      </div>
+    `;
+
+    $("backFromCallBtn").addEventListener("click", backFromDetail);
+    $("closeCallDetailBtn").addEventListener("click", closeDetail);
+    const cSplit = $("callSplitToggleBtn");
+    if (cSplit) cSplit.addEventListener("click", toggleSplitScreenMode);
+    $("callFontDown").addEventListener("click", () => {
+      state.callFontSize = Math.max(13, state.callFontSize - 2);
+      localStorage.setItem(STORAGE_KEYS.callFontSize, String(state.callFontSize));
+      renderCallDetailPane();
+    });
+    $("callFontUp").addEventListener("click", () => {
+      state.callFontSize = Math.min(28, state.callFontSize + 2);
+      localStorage.setItem(STORAGE_KEYS.callFontSize, String(state.callFontSize));
+      renderCallDetailPane();
+    });
+    $("favCallDetailBtn").addEventListener("click", () => toggleCallFav(item.id));
+    $("copyCallBodyBtn").addEventListener("click", async () => {
+      const btn = $("copyCallBodyBtn");
+      try {
+        await navigator.clipboard.writeText(`${item.title}\n\n${item.body}`);
+        btn.textContent = "✅ 已複製！";
+        setTimeout(() => {
+          if (btn) btn.textContent = "📋 複製打CALL文字";
+        }, 1800);
+      } catch {}
+    });
+  }
+
   function renderDetailPane() {
     if (state.navTab === "guide") return;
+    if (state.navTab === "call") {
+      renderCallDetailPane();
+      return;
+    }
     if (state.navTab === "oshi" && !state.selectedEventId) return; // Oshi tab shows matching list unless an event is selected
     const ev = getSelectedEvent();
     if (!ev) {
@@ -1135,7 +1569,10 @@
           <button id="backToListBtn" class="icon-btn detail-back-btn ${fromOshiList ? "always-show" : ""}" title="返回原頁" aria-label="返回">←</button>
           <strong style="font-size:15px">${fromOshiList ? "活動詳情（按 ← 返回場次）" : "活動詳情"}</strong>
         </div>
-        <button id="closeDetailBtn" class="detail-close-btn" title="關閉活動詳情 (Esc)" aria-label="關閉">✕</button>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button id="detailSplitToggleBtn" class="detail-split-btn" title="一鍵切換半屏 / 全屏">${state.splitScreen ? "⤢ 全屏" : "◫ 半屏"}</button>
+          <button id="closeDetailBtn" class="detail-close-btn" title="關閉活動詳情 (Esc)" aria-label="關閉">✕</button>
+        </div>
       </div>
       <div class="detail-content">
         <div class="detail-card hero">
@@ -1235,6 +1672,10 @@
     const closeBtn = $("closeDetailBtn");
     if (closeBtn) {
       closeBtn.addEventListener("click", closeDetail);
+    }
+    const dSplit = $("detailSplitToggleBtn");
+    if (dSplit) {
+      dSplit.addEventListener("click", toggleSplitScreenMode);
     }
     $("btnWant").addEventListener("click", () => {
       setSavedStatus(ev.id, saved === "want" ? null : "want");
@@ -1663,6 +2104,7 @@
     else if (state.navTab === "calendar") renderCalendarPane();
     else if (state.navTab === "oshi") renderOshiPane();
     else if (state.navTab === "saved") renderSavedPane();
+    else if (state.navTab === "call") renderCallGuidePane();
     else if (state.navTab === "guide") renderGuidePane();
 
     renderDetailPane();
@@ -1692,11 +2134,26 @@
     btn.addEventListener("click", () => {
       state.navTab = btn.dataset.nav;
       state.selectedEventId = null;
+      state.selectedCallItemId = null;
       state.showOshiSidePane = false;
       renderAll();
       updateAdaptiveLayout();
+      if (state.navTab === "call") ensureCallGuideLoaded(false);
     });
   });
+
+  const callGuideBtn = $("callGuideBtn");
+  if (callGuideBtn) {
+    callGuideBtn.addEventListener("click", () => {
+      state.navTab = "call";
+      state.selectedEventId = null;
+      state.selectedCallItemId = null;
+      state.showOshiSidePane = false;
+      renderAll();
+      updateAdaptiveLayout();
+      ensureCallGuideLoaded(false);
+    });
+  }
 
   document.querySelectorAll("#viewportSwitcher .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1711,8 +2168,14 @@
     splitToggleEl.addEventListener("change", (e) => {
       state.splitScreen = e.target.checked;
       localStorage.setItem(STORAGE_KEYS.splitScreen, state.splitScreen ? "1" : "0");
+      renderAll();
       updateAdaptiveLayout();
     });
+  }
+
+  const quickSplitBtn = $("quickSplitBtn");
+  if (quickSplitBtn) {
+    quickSplitBtn.addEventListener("click", toggleSplitScreenMode);
   }
 
   const saveClientIdBtn = $("saveClientIdBtn");
@@ -1764,7 +2227,7 @@
         dismissOnboarding();
       } else if (!$("settingsModal").classList.contains("hidden")) {
         $("settingsModal").classList.add("hidden");
-      } else if (state.selectedEventId) {
+      } else if (state.selectedCallItemId || state.selectedEventId) {
         backFromDetail();
       } else if (state.showOshiSidePane) {
         closeDetail();
