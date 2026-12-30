@@ -473,6 +473,22 @@ body {
   color: var(--on-primary-container);
 }
 
+.nav-ext-link {
+  text-decoration: none;
+  margin-top: auto;
+  margin-bottom: 10px;
+}
+
+.nav-ext-link:hover {
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
+}
+
+.cheki-top-btn {
+  text-decoration: none;
+  font-size: 16px;
+}
+
 .nav-badge {
   position: absolute;
   top: 4px;
@@ -622,8 +638,11 @@ body {
   display: inline;
 }
 .app-shell.compact .icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
+}
+.app-shell.compact .top-bar-actions {
+  gap: 2px;
 }
 .app-shell.compact .nav-rail { display: none; }
 .app-shell.compact .bottom-nav { display: flex; }

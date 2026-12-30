@@ -20,6 +20,8 @@
 
   const CALL_GUIDE_URL =
     "https://docs.google.com/spreadsheets/u/0/d/10_KclF6WjViv94ouhYfsReelA-WRf2zv5joEZ6FUc3I/htmlview";
+  const CHEKI_MILOG_URL = "https://cheki-milog.vercel.app/";
+  const EARLY_BIRD_RE = /(早鳥|early\s*bird|\bearly\b)/i;
   const GITHUB_REPO = "milo0924-apps/hk-idol-schedule";
   const FALLBACK_APK_RELEASE = {
     version: "v1.2.0",
@@ -45,6 +47,7 @@
     searchQuery: "",
     selectedType: null,
     onlyOshi: false,
+    onlyEarlyBird: false,
     onlyUrgent: false,
     hidePast: localStorage.getItem(STORAGE_KEYS.hidePast) === "1",
     savedFilter: "all", // all | want | ticketed
@@ -199,6 +202,17 @@
       .filter((t) => t.status === "TODAY" || t.status === "SOON")
       .sort((a, b) => (a.cutoffIso || "").localeCompare(b.cutoffIso || ""));
     return active[0] || null;
+  }
+
+  function hasOpenEarlyBird(ev) {
+    const tIso = todayIso();
+    if (ev.dateIso && ev.dateIso < tIso) return false;
+    const tiers = ev.priceSummary?.tiers || [];
+    return tiers.some((t) => {
+      if (t.isDrinkFee || !EARLY_BIRD_RE.test(t.rawLine || t.label || "")) return false;
+      const st = computeCutoffStatus(t.cutoffIso);
+      return st !== "EXPIRED";
+    });
   }
 
   function savedPriority(ev) {
@@ -517,6 +531,17 @@
           </div>
 
           <div class="detail-card">
+            <div class="section-heading">
+              <span>📸 姊妹工具：Cheki miLog（Cheki 記數 App）</span>
+              <span class="pill pill-type-bday">同作者開發</span>
+            </div>
+            <div style="font-size:13px;color:var(--on-surface-var);line-height:1.55;margin-bottom:10px">
+              去完 Live 影完拍立得？用 <strong>Cheki miLog</strong> 輕鬆記錄同統計每次特典會既 Cheki 數量同開支！
+            </div>
+            <a class="btn btn-primary" style="width:100%" href="${esc(CHEKI_MILOG_URL)}" target="_blank" rel="noopener">📸 開啟 Cheki miLog 記數 App ↗</a>
+          </div>
+
+          <div class="detail-card">
             <div class="section-heading"><span>✨ 實用功能小貼士</span></div>
             <ul class="guide-step-list">
               <li class="guide-step">
@@ -736,6 +761,7 @@
       if (state.hidePast && ev.dateIso && ev.dateIso < tIso) return false;
       if (state.selectedType && ev.eventType !== state.selectedType) return false;
       if (state.onlyOshi && matchedOshis(ev).length === 0) return false;
+      if (state.onlyEarlyBird && !hasOpenEarlyBird(ev)) return false;
       if (state.onlyUrgent && !getUrgentCutoff(ev)) return false;
       if (q) {
         const hay = `${ev.title}\n${ev.performersRaw}\n${ev.organizer}\n${ev.eventType}\n${ev.notes}\n${ev.dateRaw}`.toLowerCase();
@@ -747,6 +773,9 @@
 
   function buildScheduleListHtml(filtered) {
     if (!filtered.length) {
+      if (state.onlyEarlyBird) {
+        return `<div class="empty-state">本月暫無未截止的早鳥場次<br/><small>可按頂部 › 或向左滑動查看下個月早鳥！</small></div>`;
+      }
       return `<div class="empty-state">沒有符合篩選條件的活動</div>`;
     }
     const tIso = todayIso();
@@ -793,7 +822,8 @@
     const evs = currentEvents();
     const types = [...new Set(evs.map((e) => e.eventType).filter(Boolean))].sort();
     const filtered = getFilteredScheduleEvents();
-    const hasFilter = state.searchQuery || state.selectedType || state.onlyOshi || state.onlyUrgent;
+    const earlyBirdCount = evs.filter((e) => hasOpenEarlyBird(e)).length;
+    const hasFilter = state.searchQuery || state.selectedType || state.onlyOshi || state.onlyEarlyBird || state.onlyUrgent;
     const listHtml = buildScheduleListHtml(filtered);
 
     $("masterPane").innerHTML = `
@@ -805,6 +835,7 @@
         </div>
         <div class="chips-row">
           <button class="chip ${state.onlyOshi ? "active" : ""}" data-toggle="onlyOshi">★ 僅看推團</button>
+          <button class="chip ${state.onlyEarlyBird ? "active" : ""}" data-toggle="onlyEarlyBird">🐦 早鳥${earlyBirdCount > 0 ? ` (${earlyBirdCount})` : ""}</button>
           <button class="chip ${state.onlyUrgent ? "active" : ""}" data-toggle="onlyUrgent">⏰ 72小時內截飛</button>
           <button class="chip ${state.hidePast ? "active" : ""}" data-toggle="hidePast">隱藏已結束</button>
           ${types.map((t) => `<button class="chip ${state.selectedType === t ? "active" : ""}" data-type="${esc(t)}">${esc(t)}</button>`).join("")}
@@ -836,6 +867,7 @@
         state.searchQuery = "";
         state.selectedType = null;
         state.onlyOshi = false;
+        state.onlyEarlyBird = false;
         state.onlyUrgent = false;
         renderSchedulePane();
       });
@@ -2087,7 +2119,8 @@
     renderGoogleSyncArea();
     const r = state.resources;
     const links = [
-      { label: "📣 香港地下偶像打CALL教學表", url: CALL_GUIDE_URL },
+      { label: "📸 Cheki miLog（Cheki 記數 App）", url: CHEKI_MILOG_URL },
+      { label: "📣 香港地下偶像打CALL教學表（原表）", url: CALL_GUIDE_URL },
       { label: "📊 開啟香港地下偶像 Google 試算表", url: r.spreadsheetUrl },
       r.wikiUrl ? { label: "📖 香港アイドル Wiki（新參搵人用）", url: r.wikiUrl } : null,
       r.pastArchiveUrl ? { label: "🗂 過往日程存檔（Google Drive）", url: r.pastArchiveUrl } : null,
